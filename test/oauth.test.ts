@@ -258,7 +258,7 @@ describe('pure helpers', () => {
 });
 
 describe('migration', () => {
-  test('v1 auth.db upgrades to v2 and agent tokens survive', async () => {
+  test('v1 auth.db upgrades to v3 and agent tokens survive', async () => {
     const dir = mkdtempSync(join(TMP_BASE, 'ms-oauth-v1-'));
     const path = join(dir, 'auth.db');
     const v1 = new Database(path);
@@ -285,9 +285,9 @@ describe('migration', () => {
       auth.close();
       const reopened = new Database(path);
       const ver = (reopened.prepare('PRAGMA user_version').get() as { user_version: number }).user_version;
-      expect(ver).toBe(2);
+      expect(ver).toBe(3);
       const tables = reopened.prepare("SELECT name FROM sqlite_master WHERE type='table'").all() as Array<{ name: string }>;
-      for (const t of ['oauth_clients', 'oauth_grants', 'oauth_access_tokens', 'oauth_refresh_tokens', 'oauth_codes']) {
+      for (const t of ['oauth_clients', 'oauth_grants', 'oauth_access_tokens', 'oauth_refresh_tokens', 'oauth_codes', 'agent_activity']) {
         expect(tables.map((x) => x.name)).toContain(t);
       }
       reopened.close();
@@ -304,7 +304,7 @@ describe('migration', () => {
     }
   });
 
-  test('fresh empty DB migrates straight to v2', () => {
+  test('fresh empty DB migrates straight to v3', () => {
     const dir = mkdtempSync(join(TMP_BASE, 'ms-oauth-fresh-'));
     const path = join(dir, 'auth.db');
     const d0 = new Database(path);
@@ -316,7 +316,7 @@ describe('migration', () => {
       const d = auth.open(path);
       auth.migrate();
       const ver = (d.prepare('PRAGMA user_version').get() as { user_version: number }).user_version;
-      expect(ver).toBe(2);
+      expect(ver).toBe(3);
       expect(auth.countOAuthClients()).toBe(0);
       auth.close();
     } finally {

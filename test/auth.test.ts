@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { mkdtempSync, readFileSync, rmSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
+import { Database } from 'bun:sqlite';
 import * as auth from '../src/boxes/auth/index.js';
 import * as vault from '../src/boxes/vault/index.js';
 import * as scope from '../src/boxes/scope/index.js';
@@ -209,6 +210,15 @@ describe('agent tokens', () => {
     expect(() => auth.unlockWithAgentToken(created.token)).toThrow(/Invalid token/);
   });
 
+  test('unlock carries the token label for the activity log', async () => {
+    const { user } = await makeUser('labelled');
+    const session = await auth.login('labelled', 'correct horse battery staple', undefined, COST);
+    const created = auth.createAgentToken(user.id, 'Claude web', 'read', session.keys);
+    const unlocked = auth.unlockWithAgentToken(created.token);
+    expect(unlocked.label).toBe('Claude web');
+    expect(unlocked.tokenId).toBe(created.tokenId);
+  });
+
   test('a token for user A never yields user B keys', async () => {
     const a = await makeUser('ivan');
     const b = await makeUser('judy');
@@ -218,5 +228,64 @@ describe('agent tokens', () => {
     const unlocked = auth.unlockWithAgentToken(tokenA.token);
     expect(unlocked.userId).toBe(a.user.id);
     expect(Buffer.from(unlocked.keys.enc).toString('hex')).not.toBe(Buffer.from(bSession.keys.enc).toString('hex'));
+  });
+});
+
+describe('agent activity log', () => {
+  test('logs newest first, isolates users, and clears only own rows', async () => {
+    const { user: a } = await makeUser('acta');
+    const { user: b } = await makeUser('actb');
+    auth.logAgentActivity({
+      userId: a.id, credentialKind: 'token', credentialId: 'tok1',
+      label: 'Claude web', tool: 'deck_list', ok: true, durationMs: 12,
+    });
+    auth.logAgentActivity({
+      userId: a.id, credentialKind: 'oauth', credentialId: '7',
+      label: 'ChatGPT', tool: 'quiz_create', ok: false, durationMs: 3,
+    });
+    auth.logAgentActivity({
+      userId: b.id, credentialKind: 'token', credentialId: 'tok2',
+      label: 'Gemini web', tool: 'card_search', ok: true, durationMs: 9,
+    });
+
+    const rows = auth.listAgentActivity(a.id);
+    expect(rows.map((r) => r.tool)).toEqual(['quiz_create', 'deck_list']);
+    expect(rows[0]).toMatchObject({ label: 'ChatGPT', credentialKind: 'oauth', ok: false, durationMs: 3 });
+    expect(rows[1]).toMatchObject({ label: 'Claude web', credentialKind: 'token', ok: true });
+    expect(auth.listAgentActivity(b.id)).toHaveLength(1);
+
+    auth.clearAgentActivity(a.id);
+    expect(auth.listAgentActivity(a.id)).toEqual([]);
+    expect(auth.listAgentActivity(b.id)).toHaveLength(1);
+  });
+
+  test('sanitizes bad tool names and caps rows at 500 per user', async () => {
+    const { user } = await makeUser('actcap');
+    auth.logAgentActivity({
+      userId: user.id, credentialKind: 'token', credentialId: 't',
+      label: 'x'.repeat(200), tool: 'Deck List!', ok: true, durationMs: -5,
+    });
+    const first = auth.listAgentActivity(user.id);
+    expect(first[0].tool).toBe('unknown');
+    expect(first[0].label).toHaveLength(120);
+    expect(first[0].durationMs).toBe(0);
+
+    for (let i = 0; i < 505; i += 1) {
+      auth.logAgentActivity({
+        userId: user.id, credentialKind: 'token', credentialId: 't',
+        label: 'cap', tool: `tool_${i}`, ok: true, durationMs: 1,
+      });
+    }
+    const limited = auth.listAgentActivity(user.id, 500);
+    // 1 + 505 rows in, newest 500 kept, newest first.
+    expect(limited).toHaveLength(200);
+    expect(limited[0].tool).toBe('tool_504');
+    const raw = new Database(join(tmp, 'auth.db'), { readonly: true });
+    try {
+      const row = raw.prepare('SELECT COUNT(*) AS n FROM agent_activity WHERE user_id=?').get(user.id) as { n: number };
+      expect(row.n).toBe(500);
+    } finally {
+      raw.close();
+    }
   });
 });

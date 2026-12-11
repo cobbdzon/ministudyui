@@ -62,6 +62,10 @@ export function migrate(): void {
     d.exec(readFileSync(join(__dir, 'migrate-v2.sql'), 'utf8'));
     d.exec('PRAGMA user_version = 2');
   }
+  if (version < 3) {
+    d.exec(readFileSync(join(__dir, 'migrate-v3.sql'), 'utf8'));
+    d.exec('PRAGMA user_version = 3');
+  }
 }
 
 export function close(): void {
@@ -422,7 +426,7 @@ export function revokeAgentToken(userId: number, tokenId: string): void {
 }
 
 export interface CredentialUnlock {
-  userId: number; username: string; mode: 'read' | 'write'; tokenId: string; keys: oauth.OAuthKeys;
+  userId: number; username: string; mode: 'read' | 'write'; tokenId: string; label: string; keys: oauth.OAuthKeys;
 }
 export type AgentUnlock = CredentialUnlock;
 
@@ -451,7 +455,7 @@ export function unlockWithAgentToken(token: string): AgentUnlock {
         store.runOn(d, 'UPDATE agent_tokens SET last_used_at=strftime(\'%Y-%m-%dT%H:%M:%fZ\',\'now\') WHERE id=?', [row.id]);
       }
       return {
-        userId: row.user_id, username: user.username, mode: row.mode, tokenId: row.token_id,
+        userId: row.user_id, username: user.username, mode: row.mode, tokenId: row.token_id, label: row.label,
         keys: { enc: blob.slice(0, 32), idx: blob.slice(32, 64) },
       };
     }
@@ -854,7 +858,7 @@ function revokeGrantFamilyAccessOnly(d: Database, grantId: number, now: string):
 
 export interface OAuthUnlock {
   userId: number; username: string; mode: 'read' | 'write';
-  tokenId: string; grantId: number; keys: oauth.OAuthKeys;
+  tokenId: string; grantId: number; clientName: string; label: string; keys: oauth.OAuthKeys;
 }
 
 export function unlockWithOAuthAccessToken(token: string, expectedResource: string): OAuthUnlock {
@@ -891,8 +895,14 @@ export function unlockWithOAuthAccessToken(token: string, expectedResource: stri
     if (touched(grant.last_used_at)) {
       store.runOn(d, "UPDATE oauth_grants SET last_used_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=?", [grant.id]);
     }
+    const client = store.getOn<{ client_name: string }>(d,
+      'SELECT client_name FROM oauth_clients WHERE client_id=?', [grant.client_id]);
+    const clientName = client?.client_name ?? 'Connected app';
     const keys = { enc: blob.slice(0, 32), idx: blob.slice(32, 64) };
-    return { userId: grant.user_id, username: user.username, mode: grant.mode, tokenId: row.token_id, grantId: grant.id, keys };
+    return {
+      userId: grant.user_id, username: user.username, mode: grant.mode, tokenId: row.token_id,
+      grantId: grant.id, clientName, label: clientName, keys,
+    };
   } finally {
     vault.zero(secret); vault.zero(salt); vault.zero(kek); vault.zero(blob);
   }
@@ -961,6 +971,76 @@ export function revokeOAuthGrantsForUser(userId: number): void {
       'SELECT id FROM oauth_grants WHERE user_id=? AND revoked_at IS NULL', [userId]);
     for (const r of rows) revokeGrantFamily(d, r.id, now);
   });
+}
+
+// ---- Agent activity log ------------------------------------------------------
+// One row per MCP tools/call: tool name, actor, outcome and duration only.
+// Never arguments, prompts, or study content. Capped at 500 rows per user.
+
+export interface AgentActivityInput {
+  userId: number;
+  credentialKind: 'token' | 'oauth';
+  credentialId: string;
+  label: string;
+  tool: string;
+  ok: boolean;
+  durationMs: number;
+}
+
+export interface AgentActivityRow {
+  id: number;
+  ts: string;
+  credentialKind: 'token' | 'oauth';
+  credentialId: string;
+  label: string;
+  tool: string;
+  ok: boolean;
+  durationMs: number;
+}
+
+interface AgentActivityDbRow {
+  id: number; ts: string; credential_kind: 'token' | 'oauth'; credential_id: string;
+  label: string; tool: string; ok: number; duration_ms: number;
+}
+
+const ACTIVITY_KEEP = 500;
+
+export function logAgentActivity(input: AgentActivityInput): void {
+  try {
+    const d = db();
+    const tool = /^[a-z0-9_]{1,64}$/.test(input.tool) ? input.tool : 'unknown';
+    const label = String(input.label ?? '').slice(0, 120) || 'Unknown';
+    const kind = input.credentialKind === 'oauth' ? 'oauth' : 'token';
+    const credentialId = String(input.credentialId ?? '').slice(0, 120);
+    const durationMs = Math.min(120_000, Math.max(0, Math.trunc(Number(input.durationMs) || 0)));
+    store.txOn(d, () => {
+      store.runOn(d,
+        'INSERT INTO agent_activity(user_id, credential_kind, credential_id, label, tool, ok, duration_ms) VALUES (?, ?, ?, ?, ?, ?, ?)',
+        [input.userId, kind, credentialId, label, tool, input.ok ? 1 : 0, durationMs]);
+      store.runOn(d,
+        `DELETE FROM agent_activity WHERE user_id=? AND id NOT IN (
+           SELECT id FROM agent_activity WHERE user_id=? ORDER BY id DESC LIMIT ?
+         )`,
+        [input.userId, input.userId, ACTIVITY_KEEP]);
+    });
+  } catch {
+    // Activity logging is best effort; it must never fail a tool call.
+  }
+}
+
+export function listAgentActivity(userId: number, limit = 50): AgentActivityRow[] {
+  const n = Math.min(200, Math.max(1, Math.trunc(Number(limit) || 50)));
+  const rows = store.allOn<AgentActivityDbRow>(db(),
+    'SELECT id, ts, credential_kind, credential_id, label, tool, ok, duration_ms FROM agent_activity WHERE user_id=? ORDER BY id DESC LIMIT ?',
+    [userId, n]);
+  return rows.map((r) => ({
+    id: r.id, ts: r.ts, credentialKind: r.credential_kind, credentialId: r.credential_id,
+    label: r.label, tool: r.tool, ok: r.ok === 1, durationMs: r.duration_ms,
+  }));
+}
+
+export function clearAgentActivity(userId: number): void {
+  store.runOn(db(), 'DELETE FROM agent_activity WHERE user_id=?', [userId]);
 }
 
 // ---- Login throttling (per username and per IP, in memory) ------------------
