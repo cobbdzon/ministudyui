@@ -987,7 +987,7 @@ describe('HTTP shape, origin, throttle, isolation, XSS, secrets', () => {
     }
   });
 
-  test('consentCard escapes DCR client_name; app renders grants escaped', () => {
+  test('consentCard escapes DCR client_name; agent view renders grants escaped', () => {
     const html = consentCard({
       username: 'demo',
       client_id: 'msc_00000000000000000000000000000000',
@@ -1008,8 +1008,8 @@ describe('HTTP shape, origin, throttle, isolation, XSS, secrets', () => {
     });
     expect(html).not.toContain('<script>alert(1)</script>');
     expect(html).toContain('&lt;script&gt;');
-    const appSrc = readFileSync('web/app.ts', 'utf8');
-    expect(appSrc).toContain('escapeHtml(grant.client_name)');
+    const agentSrc = readFileSync('web/views/agent.ts', 'utf8');
+    expect(agentSrc).toContain('esc(grant.client_name)');
   });
 
   test('no code/access/refresh secrets in auth.db files', async () => {
