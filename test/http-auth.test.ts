@@ -170,7 +170,7 @@ beforeEach(() => {
 
 describe('session gate on every protected route', () => {
   it('returns 401 UNAUTHENTICATED without a session on all protected surfaces', async () => {
-    for (const path of ['/api/decks', '/api/events', '/api/admin/users', '/api/agent-tokens', '/api/export']) {
+    for (const path of ['/api/decks', '/api/events', '/api/admin/users', '/api/agent-tokens', '/api/agent/activity', '/api/export']) {
       const { res, json } = await call(path, { cookie: null });
       expect(res.status, path).toBe(401);
       expect(json.code === 'UNAUTHENTICATED').toBe(true);
@@ -433,6 +433,42 @@ describe('agent tokens over HTTP', () => {
     let rejected = false;
     try { auth.unlockWithAgentToken(token); } catch { rejected = true; }
     expect(rejected).toBe(true);
+  });
+
+  it('lists and clears agent activity for the session user only', async () => {
+    const before = await call('/api/agent/activity');
+    expect(before.res.status).toBe(200);
+    expect(Array.isArray(before.json.activity)).toBe(true);
+
+    const other = await makeUser('actother');
+    auth.logAgentActivity({
+      userId: 1, credentialKind: 'token', credentialId: 'tok-http',
+      label: 'HTTP test agent', tool: 'deck_list', ok: true, durationMs: 4,
+    });
+    auth.logAgentActivity({
+      userId: other.user.id, credentialKind: 'token', credentialId: 'tok-other',
+      label: 'Someone else', tool: 'card_search', ok: true, durationMs: 1,
+    });
+
+    const listed = await call('/api/agent/activity?limit=5');
+    expect(listed.res.status).toBe(200);
+    const tools = (listed.json.activity as Json[]).map((r) => r.tool);
+    expect(tools).toContain('deck_list');
+    expect(tools).not.toContain('card_search');
+    const row = (listed.json.activity as Json[]).find((r) => r.tool === 'deck_list');
+    expect(row).toMatchObject({
+      credential_kind: 'token', credential_id: 'tok-http',
+      label: 'HTTP test agent', ok: true, duration_ms: 4,
+    });
+    expect(listed.text).not.toContain('Someone else');
+
+    const cleared = await call('/api/agent/activity', { method: 'DELETE' });
+    expect(cleared.res.status).toBe(200);
+    const after = await call('/api/agent/activity');
+    expect(((after.json.activity as Json[]) ?? []).some((r) => r.tool === 'deck_list')).toBe(false);
+    // The other user's rows are untouched.
+    expect(auth.listAgentActivity(other.user.id)).toHaveLength(1);
+    auth.deleteUser(other.user.id);
   });
 });
 

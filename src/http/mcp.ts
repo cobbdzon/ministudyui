@@ -29,6 +29,35 @@ function throttleReset(ip: string): void { failed.delete(ip); }
 
 export function resetMcpThrottles(): void { failed.clear(); }
 
+async function mcpToolCall(req: Request): Promise<string | null> {
+  try {
+    const len = Number(req.headers.get('content-length') ?? 0);
+    if (len > 2 * 1024 * 1024) return null;
+    const text = await req.clone().text();
+    if (text.length > 2 * 1024 * 1024) return null;
+    const body = JSON.parse(text) as { method?: unknown; params?: { name?: unknown } };
+    if (!body || body.method !== 'tools/call') return null;
+    const name = body.params?.name;
+    return typeof name === 'string' && name ? name : null;
+  } catch {
+    return null;
+  }
+}
+
+async function responseSucceeded(response: Response): Promise<boolean> {
+  if (!response.ok) return false;
+  try {
+    const body = await response.clone().json() as {
+      error?: unknown;
+      result?: { isError?: unknown };
+    };
+    if (body.error) return false;
+    return body.result?.isError !== true;
+  } catch {
+    return true;
+  }
+}
+
 function unauthorized(c: Context): Response {
   const issuer = oauthIssuerFor(c.req.header('host') ?? '');
   const challenge = config.oauthEnabled && issuer
@@ -61,16 +90,26 @@ export async function handleMcp(c: Context): Promise<Response> {
   const isOAuth = match[1] === 'mso';
   if (isOAuth && (!config.oauthEnabled || !issuer)) { throttleFail(ip); return unauthorized(c); }
   let unlocked: auth.CredentialUnlock;
+  let oauthUnlock: auth.OAuthUnlock | null = null;
   try {
     const bearer = raw.slice('Bearer '.length);
-    unlocked = isOAuth
-      ? auth.unlockWithOAuthAccessToken(bearer, oauthResourceFor(issuer!))
-      : auth.unlockWithAgentToken(bearer);
+    if (isOAuth) {
+      oauthUnlock = auth.unlockWithOAuthAccessToken(bearer, oauthResourceFor(issuer!));
+      unlocked = oauthUnlock;
+    } else {
+      unlocked = auth.unlockWithAgentToken(bearer);
+    }
   } catch {
     throttleFail(ip);
     return unauthorized(c);
   }
   throttleReset(ip);
+
+  const started = Date.now();
+  const callTool = await mcpToolCall(c.req.raw);
+  const actor = oauthUnlock
+    ? { kind: 'oauth' as const, id: String(oauthUnlock.grantId), label: oauthUnlock.clientName }
+    : { kind: 'token' as const, id: unlocked.tokenId, label: unlocked.label };
 
   const db = userdb.open(unlocked.userId);
   const server = new McpServer(
@@ -83,10 +122,11 @@ export async function handleMcp(c: Context): Promise<Response> {
     enableJsonResponse: true,
     maxRequestBodySize: 2 * 1024 * 1024,
   });
+  let response: Response;
   try {
     registerTools(server, { readOnly: unlocked.mode === 'read', username: unlocked.username });
     await server.connect(transport);
-    return await scope.run(
+    response = await scope.run(
       { userId: unlocked.userId, db, keys: unlocked.keys },
       () => transport.handleRequest(c.req.raw),
     );
@@ -98,4 +138,21 @@ export async function handleMcp(c: Context): Promise<Response> {
     vault.zero(unlocked.keys.enc);
     vault.zero(unlocked.keys.idx);
   }
+
+  if (callTool) {
+    try {
+      auth.logAgentActivity({
+        userId: unlocked.userId,
+        credentialKind: actor.kind,
+        credentialId: actor.id,
+        label: actor.label,
+        tool: callTool,
+        ok: await responseSucceeded(response),
+        durationMs: Date.now() - started,
+      });
+    } catch {
+      // Activity logging is best effort; never fail the tool call for it.
+    }
+  }
+  return response;
 }

@@ -305,6 +305,27 @@ describe('MCP over HTTP — read-only tokens', () => {
   });
 });
 
+describe('MCP over HTTP — activity log', () => {
+  test('tools/call is logged with actor and outcome, never arguments', async () => {
+    const client = await connect(writeToken);
+    try {
+      const ok = await client.callTool({ name: 'deck_list', arguments: {} });
+      expect(ok.isError).not.toBe(true);
+      const bad = await client.callTool({ name: 'deck_delete', arguments: { deck: 'CANARY_DECK_NAME', confirm_name: 'CANARY_DECK_NAME' } });
+      expect(bad.isError).toBe(true);
+    } finally {
+      await client.close();
+    }
+    const rows = auth.listAgentActivity(adminId, 50);
+    const good = rows.find((r) => r.tool === 'deck_list');
+    expect(good).toMatchObject({ label: 'rw', credentialKind: 'token', ok: true });
+    expect(typeof good?.durationMs).toBe('number');
+    const failedRow = rows.find((r) => r.tool === 'deck_delete');
+    expect(failedRow).toMatchObject({ label: 'rw', credentialKind: 'token', ok: false });
+    expect(JSON.stringify(rows)).not.toContain('CANARY_DECK_NAME');
+  });
+});
+
 describe('MCP over HTTP — scope and isolation', () => {
   test('MCP writes use the caller scope and are visible to that web session', async () => {
     const client = await connect(writeToken);

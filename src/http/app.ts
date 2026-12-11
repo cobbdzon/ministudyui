@@ -20,7 +20,7 @@ import * as shared from '../boxes/shared/index.js';
 import { REPO_ROOT } from '../boxes/paths.js';
 import { serveStatic } from './static.js';
 import { v } from './validate.js';
-import { config } from './config.js';
+import { config, oauthIssuerFor } from './config.js';
 import { handleMcp } from './mcp.js';
 import * as oauthHttp from './oauth.js';
 import * as session from './session.js';
@@ -166,9 +166,12 @@ const routes = app
   // ---- public auth ----------------------------------------------------------
   .get('/api/auth/status', (c) => {
     const s = currentSession(c);
+    const oauthReady = config.oauthEnabled && !!oauthIssuerFor(c.req.header('host') ?? '');
     return c.json({
       status: !auth.hasUsers() ? 'setup' : s ? 'unlocked' : 'locked',
       user: s ? { username: s.username, is_admin: s.isAdmin } : null,
+      oauth_enabled: oauthReady,
+      oauth_dcr_enabled: oauthReady && config.oauthDcrEnabled,
     });
   })
   .post('/api/auth/setup', v('json', S.SetupSchema), async (c) => {
@@ -254,6 +257,30 @@ const routes = app
   .delete('/api/agent-tokens/:id', (c) => {
     const s = currentSession(c)!;
     auth.revokeAgentToken(s.userId, c.req.param('id'));
+    return c.json({ ok: true as const });
+  })
+
+  // ---- agent activity -------------------------------------------------------
+  .get('/api/agent/activity', (c) => {
+    const s = currentSession(c)!;
+    const limit = Number(c.req.query('limit') ?? 50);
+    const rows = auth.listAgentActivity(s.userId, Number.isFinite(limit) ? limit : 50);
+    return c.json({
+      activity: rows.map((r) => ({
+        id: r.id,
+        ts: r.ts,
+        credential_kind: r.credentialKind,
+        credential_id: r.credentialId,
+        label: r.label,
+        tool: r.tool,
+        ok: r.ok,
+        duration_ms: r.durationMs,
+      })),
+    });
+  })
+  .delete('/api/agent/activity', (c) => {
+    const s = currentSession(c)!;
+    auth.clearAgentActivity(s.userId);
     return c.json({ ok: true as const });
   })
 
