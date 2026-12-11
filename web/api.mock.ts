@@ -10,7 +10,7 @@ class ApiError extends Error {
   }
 }
 import type {
-  Api, AdminInvite, AdminUser, AgentToken, AgentTokenResult, AuthResult,
+  AgentActivity, Api, AdminInvite, AdminUser, AgentToken, AgentTokenResult, AuthResult,
   AuthStatus, AuthUser, ExportBundle, InviteResult, OAuthAuthorizeInfo, OAuthGrant,
   RecoverResult, SetupResult,
 } from './api.js';
@@ -726,6 +726,24 @@ const mockGrants: OAuthGrant[] = [
     created_at: iso(2), last_used_at: iso(1),
   },
 ];
+const mockActivity: AgentActivity[] = [
+  {
+    id: 4, ts: iso(0, 2), credential_kind: 'oauth', credential_id: '1',
+    label: 'Demo connector', tool: 'deck_list', ok: true, duration_ms: 18,
+  },
+  {
+    id: 3, ts: iso(0, 9), credential_kind: 'token', credential_id: 'a1b2c3d4e5f60718',
+    label: 'Example agent', tool: 'card_search', ok: true, duration_ms: 42,
+  },
+  {
+    id: 2, ts: iso(0, 26), credential_kind: 'oauth', credential_id: '1',
+    label: 'Demo connector', tool: 'quiz_create', ok: false, duration_ms: 7,
+  },
+  {
+    id: 1, ts: iso(1), credential_kind: 'oauth', credential_id: '1',
+    label: 'Demo connector', tool: 'study_stats', ok: true, duration_ms: 11,
+  },
+];
 
 const api: Api = {
   auth: {
@@ -733,6 +751,8 @@ const api: Api = {
       return Promise.resolve({
         status: mockAuth,
         user: mockAuth === 'unlocked' ? { ...DEMO_USER } : null,
+        oauth_enabled: true,
+        oauth_dcr_enabled: true,
       });
     },
     setup(): Promise<SetupResult> {
@@ -816,6 +836,15 @@ const api: Api = {
     const token = mockTokens.find((t) => t.token_id === id);
     if (!token) fail('token not found');
     token.revoked_at = new Date().toISOString();
+    return Promise.resolve({ ok: true });
+  },
+  agentActivity(limit = 50): Promise<{ activity: AgentActivity[] }> {
+    requireUnlocked();
+    return Promise.resolve({ activity: clone(mockActivity).slice(0, Math.max(1, limit)) });
+  },
+  clearAgentActivity(): Promise<OkResponse> {
+    requireUnlocked();
+    mockActivity.length = 0;
     return Promise.resolve({ ok: true });
   },
   oauth: {

@@ -71,6 +71,8 @@ export interface AuthUser { username: string; is_admin: boolean }
 export interface AuthStatus {
   status: 'setup' | 'locked' | 'unlocked';
   user: AuthUser | null;
+  oauth_enabled?: boolean;
+  oauth_dcr_enabled?: boolean;
 }
 export interface AuthResult { ok: true; user: AuthUser }
 export interface SetupResult extends AuthResult { recovery_key: string }
@@ -105,6 +107,16 @@ export interface OAuthGrant {
   id: number; client_id: string; client_name: string;
   mode: 'read' | 'write'; scope: string;
   created_at: string; last_used_at: string | null;
+}
+export interface AgentActivity {
+  id: number;
+  ts: string;
+  credential_kind: 'token' | 'oauth';
+  credential_id: string;
+  label: string;
+  tool: string;
+  ok: boolean;
+  duration_ms: number;
 }
 // Plaintext on purpose: the export endpoint deliberately returns a portable,
 // unencrypted bundle. Any decrypted study data is in JS memory only until download.
@@ -141,6 +153,8 @@ export interface Api {
   agentTokens(): Promise<{ tokens: AgentToken[] }>;
   createAgentToken(label: string, readOnly: boolean): Promise<AgentTokenResult>;
   revokeAgentToken(id: string): Promise<OkResponse>;
+  agentActivity(limit?: number): Promise<{ activity: AgentActivity[] }>;
+  clearAgentActivity(): Promise<OkResponse>;
   oauth: {
     authorizeInfo(input: Record<string, string | undefined>): Promise<OAuthAuthorizeInfo>;
     consent(input: OAuthConsentInput): Promise<{ ok: true; redirect: string }>;
@@ -220,6 +234,10 @@ const real: Api = {
     json: { label, read_only: readOnly },
   }), 'Creating token…'),
   revokeAgentToken: (id) => unwrap(rpc.api['agent-tokens'][':id'].$delete({ param: { id } }), 'Revoking token…'),
+  agentActivity: (limit = 50) => unwrap(rpc.api.agent.activity.$get({
+    query: { limit: String(limit) },
+  }), { silent: true }) as unknown as Promise<{ activity: AgentActivity[] }>,
+  clearAgentActivity: () => unwrap(rpc.api.agent.activity.$delete(), 'Clearing activity…'),
   oauth: {
     authorizeInfo(input) {
       const query: Record<string, string> = {};

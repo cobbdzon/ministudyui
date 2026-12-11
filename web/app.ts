@@ -7,7 +7,7 @@ import {
   shellMenu, visibleShellMenu, type ShellMenuAction, type ShellMenuItem, type ShellTheme,
 } from './shell-menu.js';
 import { messages } from './messages.js';
-import { busy, confirmDanger, dialog, greeting, relTime, toast, type DialogAction } from './ui.js';
+import { busy, confirmDanger, copyButton, dialog, greeting, relTime, toast, type DialogAction } from './ui.js';
 import type { AppContext, RoutedViewId, ViewId, ViewModule } from './context.js';
 import type { ChangeEvent } from '../shared/types.js';
 import * as home from './views/home.js';
@@ -631,20 +631,6 @@ function wireGateForm(form: HTMLFormElement, submit: GateSubmit): void {
         }
       });
   });
-}
-
-function copyButton(label: string, targetId: string, labeled = false): string {
-  const target = escapeHtml(targetId);
-  const text = escapeHtml(label);
-  const name = labeled ? '' : ` aria-label="${text}" title="${text}"`;
-  return `<span class="copy-group${labeled ? ' copy-group--labeled' : ''}">
-    <button class="copy-btn${labeled ? ' copy-btn--labeled' : ''}" type="button"
-      command="--copy" commandfor="${target}"${name}>
-      <span class="copy-btn__icon">${icon('content_copy')}</span>
-      ${labeled ? `<span class="copy-btn__label">${text}</span>` : ''}
-    </button>
-    <span class="copy-feedback" role="status" aria-live="polite"></span>
-  </span>`;
 }
 
 const copyTimers = new WeakMap<HTMLElement, number>();
