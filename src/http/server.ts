@@ -15,4 +15,8 @@ Bun.serve({
   hostname: config.bindHost,
   idleTimeout: 255,
 });
+if (process.env.PUBLIC_ORIGIN && !config.oauthEnabled) {
+  console.warn('oauth disabled: PUBLIC_ORIGIN must be a valid https origin');
+}
+console.log(`oauth ${config.oauthEnabled ? 'enabled' : 'disabled'}${config.oauthIssuer ? ` issuer ${config.oauthIssuer}` : ''}`);
 console.log(`ministudyui listening on ${config.bindHost}:${config.port}`);

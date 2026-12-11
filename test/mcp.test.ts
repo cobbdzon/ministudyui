@@ -13,7 +13,8 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
-import { app } from '../src/http/app.js';
+import { app, config } from '../src/http/app.js';
+import { loadConfig } from '../src/http/config.js';
 import { resetMcpThrottles } from '../src/http/mcp.js';
 import * as session from '../src/http/session.js';
 import * as auth from '../src/boxes/auth/index.js';
@@ -48,6 +49,7 @@ const DESTRUCTIVE = new Set([
 let tmp = '';
 let oldDir: string | undefined;
 let oldPort: string | undefined;
+let oldOauth: string | undefined;
 let adminId = 0;
 let friendId = 0;
 let isoAId = 0;
@@ -64,7 +66,11 @@ let isoTokenB = '';
 beforeAll(async () => {
   oldDir = process.env.DATA_DIR;
   oldPort = process.env.PORT;
+  oldOauth = process.env.OAUTH_ENABLED;
   process.env.PORT = '3000';
+  // Keep the legacy 'Bearer' challenge pinned here; OAuth-on is covered in oauth.test.ts.
+  process.env.OAUTH_ENABLED = '0';
+  Object.assign(config, loadConfig());
   tmp = mkdtempSync(join(TMP_BASE, 'ms-mcp-'));
   process.env.DATA_DIR = tmp;
   auth.open(join(tmp, 'auth.db'));
@@ -109,6 +115,8 @@ afterAll(() => {
   resetMcpThrottles();
   if (oldDir === undefined) delete process.env.DATA_DIR; else process.env.DATA_DIR = oldDir;
   if (oldPort === undefined) delete process.env.PORT; else process.env.PORT = oldPort;
+  if (oldOauth === undefined) delete process.env.OAUTH_ENABLED; else process.env.OAUTH_ENABLED = oldOauth;
+  Object.assign(config, loadConfig());
   rmSync(tmp, { recursive: true, force: true });
 });
 

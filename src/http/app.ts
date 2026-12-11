@@ -22,6 +22,7 @@ import { serveStatic } from './static.js';
 import { v } from './validate.js';
 import { config } from './config.js';
 import { handleMcp } from './mcp.js';
+import * as oauthHttp from './oauth.js';
 import * as session from './session.js';
 import type { AttemptRow, AnswerRow, DeckRef } from '../../shared/types.js';
 import * as S from '../../shared/schemas.js';
@@ -52,6 +53,8 @@ const CSP = [
 
 const app = new Hono();
 
+const OAUTH_ORIGIN_EXEMPT = new Set(['/oauth/token', '/oauth/register', '/oauth/revoke']);
+
 // 1 — Host/Origin + security headers on every response, including static + SSE.
 app.use('*', async (c, next) => {
   const host = c.req.header('host') ?? '';
@@ -59,7 +62,9 @@ app.use('*', async (c, next) => {
     return c.json({ code: 'FORBIDDEN', message: 'bad host/origin' }, 403);
   }
   const origin = c.req.header('origin');
-  if (origin && !config.isAllowedOrigin(origin)) {
+  const reqPath = c.req.path.replace(/\/+$/, '') || '/';
+  if (origin && !config.isAllowedOrigin(origin) &&
+      !(c.req.method === 'POST' && OAUTH_ORIGIN_EXEMPT.has(reqPath))) {
     return c.json({ code: 'FORBIDDEN', message: 'bad host/origin' }, 403);
   }
   c.header('Content-Security-Policy', CSP);
@@ -432,6 +437,21 @@ const routes = app
   .get('/api/ui/context', (c) => c.json({ context: context.read() }))
   .put('/api/ui/context', v('json', S.UiContextSchema), (c) =>
     c.json({ ok: true as const, context: context.write(c.req.valid('json')) }))
+  // ---- OAuth 2.1 (MCP connectors) ---------------------------------------------
+  .get('/.well-known/oauth-protected-resource', (c) => oauthHttp.protectedResource(c))
+  .get('/.well-known/oauth-protected-resource/mcp', (c) => oauthHttp.protectedResource(c))
+  .get('/.well-known/oauth-authorization-server', (c) => oauthHttp.authorizationServer(c))
+  .get('/.well-known/openid-configuration', (c) => oauthHttp.authorizationServer(c))
+  .post('/oauth/register', (c) => oauthHttp.registerClient(c))
+  .get('/oauth/authorize', (c) => oauthHttp.authorize(c))
+  .post('/oauth/token', (c) => oauthHttp.token(c))
+  .post('/oauth/revoke', (c) => oauthHttp.revoke(c))
+  .get('/oauth/*', (c) => c.json({ error: 'not_found', error_description: 'not found' }, 404, { 'Cache-Control': 'no-store' }))
+  .get('/.well-known/*', (c) => c.json({ error: 'not_found', error_description: 'not found' }, 404, { 'Cache-Control': 'no-store' }))
+  .get('/api/oauth/authorize-info', v('query', S.OAuthAuthorizeQuerySchema), (c) => oauthHttp.authorizeInfo(c))
+  .post('/api/oauth/consent', v('json', S.OAuthConsentSchema), (c) => oauthHttp.consent(c))
+  .get('/api/oauth/grants', (c) => oauthHttp.listGrants(c))
+  .delete('/api/oauth/grants/:id', (c) => oauthHttp.revokeGrant(c))
   // fall-throughs
   .get('/api/*', (c) => c.json({ code: 'NOT_FOUND', message: 'route not found' }, 404))
   .get('*', (c) => serveStatic(c));

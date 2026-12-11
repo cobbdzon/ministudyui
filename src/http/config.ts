@@ -1,4 +1,6 @@
 // Network/session configuration. Defaults keep the app localhost-only.
+import { OAUTH_RESOURCE_PATH } from '../boxes/auth/oauth.js';
+
 export interface HttpConfig {
   port: number;
   bindHost: string;
@@ -9,6 +11,9 @@ export interface HttpConfig {
   sessionTtlMinutes: number;
   maxUserDbMb: number;
   backupKeep: number;
+  oauthEnabled: boolean;
+  oauthDcrEnabled: boolean;
+  oauthIssuer: string | null;
   isAllowedHost(value: string): boolean;
   isAllowedOrigin(value: string): boolean;
 }
@@ -30,10 +35,26 @@ export function loadConfig(): HttpConfig {
   const allowedHosts = new Set([...defaults, ...csv(process.env.ALLOWED_HOSTS)]);
   const secureCookie = !!publicOrigin && publicOrigin.toLowerCase().startsWith('https://');
 
+  let oauthIssuer: string | null = null;
+  let oauthConfigError = false;
+  if (publicOrigin) {
+    try {
+      const u = new URL(publicOrigin);
+      if (u.protocol !== 'https:' || u.pathname !== '/' || u.search || u.hash ||
+          u.username || u.password) oauthConfigError = true;
+      else oauthIssuer = u.origin;
+    } catch { oauthConfigError = true; }
+  }
+  const oauthEnabled = process.env.OAUTH_ENABLED !== '0' && !oauthConfigError;
+  const oauthDcrEnabled = oauthEnabled && process.env.OAUTH_DCR_ENABLED !== '0';
+
   return {
     port, bindHost, publicOrigin, allowedHosts,
     trustProxy: process.env.TRUST_PROXY === '1',
     secureCookie,
+    oauthEnabled,
+    oauthDcrEnabled,
+    oauthIssuer,
     sessionTtlMinutes: Math.max(1, Number(process.env.SESSION_TTL_MINUTES || 720)),
     maxUserDbMb: Math.max(1, Number(process.env.MAX_USER_DB_MB || 512)),
     backupKeep: Math.max(1, Number(process.env.BACKUP_KEEP || 14)),
@@ -45,6 +66,22 @@ export function loadConfig(): HttpConfig {
 }
 
 export const config = loadConfig();
+
+export function oauthIssuerFor(host: string): string | null {
+  if (!config.oauthEnabled) return null;
+  if (config.oauthIssuer) return config.oauthIssuer;
+  let u: URL;
+  try { u = new URL(`http://${host}`); } catch { return null; }
+  const hostname = u.hostname.toLowerCase();
+  if (hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '[::1]' || hostname === '::1') {
+    return u.origin;
+  }
+  return null;
+}
+
+export function oauthResourceFor(issuer: string): string {
+  return issuer + OAUTH_RESOURCE_PATH;
+}
 
 export function clientIp(headers: { get(name: string): string | null }, fallback: string, trustProxy: boolean): string {
   if (!trustProxy) return fallback;

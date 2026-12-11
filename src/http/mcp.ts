@@ -8,9 +8,10 @@ import * as scope from '../boxes/scope/index.js';
 import * as vault from '../boxes/vault/index.js';
 import * as userdb from '../boxes/userdb/index.js';
 import { registerTools } from '../mcp/tools.js';
-import { config } from './config.js';
+import { OAUTH_SCOPES } from '../boxes/auth/oauth.js';
+import { config, oauthIssuerFor, oauthResourceFor } from './config.js';
 
-const TOKEN_RE = /^Bearer (msk_[0-9a-f]{16}\.[A-Za-z0-9_-]{43})$/;
+const TOKEN_RE = /^Bearer (msk|mso)_([0-9a-f]{16})\.([A-Za-z0-9_-]{43})$/;
 const failed = new Map<string, { count: number; until: number }>();
 const BASE_MS = 1000;
 const AFTER = 3;
@@ -29,10 +30,14 @@ function throttleReset(ip: string): void { failed.delete(ip); }
 export function resetMcpThrottles(): void { failed.clear(); }
 
 function unauthorized(c: Context): Response {
+  const issuer = oauthIssuerFor(c.req.header('host') ?? '');
+  const challenge = config.oauthEnabled && issuer
+    ? `Bearer resource_metadata="${issuer}/.well-known/oauth-protected-resource", scope="${OAUTH_SCOPES.join(' ')}"`
+    : 'Bearer';
   return c.json(
     { jsonrpc: '2.0', id: null, error: { code: -32001, message: 'Unauthorized' } },
     401,
-    { 'WWW-Authenticate': 'Bearer' },
+    { 'WWW-Authenticate': challenge },
   );
 }
 
@@ -49,11 +54,18 @@ export async function handleMcp(c: Context): Promise<Response> {
     : (c.env as { requestIP?: (r: Request) => { hostname: string } } | undefined)?.requestIP?.(c.req.raw)?.hostname ?? 'unknown';
   if (throttleBlocked(ip)) return unauthorized(c);
 
-  const match = TOKEN_RE.exec(c.req.header('authorization') ?? '');
+  const raw = c.req.header('authorization') ?? '';
+  const match = TOKEN_RE.exec(raw);
   if (!match) { throttleFail(ip); return unauthorized(c); }
-  let unlocked: ReturnType<typeof auth.unlockWithAgentToken>;
+  const issuer = oauthIssuerFor(c.req.header('host') ?? '');
+  const isOAuth = match[1] === 'mso';
+  if (isOAuth && (!config.oauthEnabled || !issuer)) { throttleFail(ip); return unauthorized(c); }
+  let unlocked: auth.CredentialUnlock;
   try {
-    unlocked = auth.unlockWithAgentToken(match[1]!);
+    const bearer = raw.slice('Bearer '.length);
+    unlocked = isOAuth
+      ? auth.unlockWithOAuthAccessToken(bearer, oauthResourceFor(issuer!))
+      : auth.unlockWithAgentToken(bearer);
   } catch {
     throttleFail(ip);
     return unauthorized(c);

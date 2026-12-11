@@ -227,3 +227,23 @@ export type ChangePassphraseInput = z.infer<typeof ChangePassphraseSchema>;
 export type CreateInviteInput = z.infer<typeof CreateInviteSchema>;
 export type SetDisabledInput = z.infer<typeof SetDisabledSchema>;
 export type AgentTokenCreateInput = z.infer<typeof AgentTokenCreateSchema>;
+
+// ---- OAuth ---------------------------------------------------------------------
+export const OAuthAuthorizeQuerySchema = z.object({
+  client_id: qstr, redirect_uri: qstr, response_type: qstr,
+  code_challenge: qstr, code_challenge_method: qstr,
+  scope: qstr, resource: qstr, state: qstr,
+});
+export const OAuthConsentSchema = z.object({
+  client_id: z.string().min(1).max(64),
+  redirect_uri: z.string().min(1).max(2048),
+  response_type: z.literal('code'),
+  code_challenge: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
+  code_challenge_method: z.literal('S256'),
+  scope: z.string().min(1).max(256),
+  resource: z.string().max(2048).optional(),
+  state: z.string().max(512).optional(),
+  decision: z.enum(['allow', 'deny']),
+  mode: z.enum(['read', 'write']).optional(),
+});
+export type OAuthConsentInput = z.infer<typeof OAuthConsentSchema>;
