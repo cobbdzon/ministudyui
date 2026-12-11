@@ -137,7 +137,7 @@ MCP is served from the same process at `/mcp` (stateless Streamable HTTP, JSON r
 A web-session cookie does not authenticate it. Two bearer credentials work:
 **OAuth 2.1** (for connector clients like Claude, ChatGPT and Gemini — see below) and
 **agent tokens** (`msk_…`, unchanged header flow). Create an agent token
-in the web UI (*more* sheet → Agent access) or via
+in the web UI (*Agent* tab) or via
 `bun run user token-create --user <name> --label <label> [--read-only]`. Prefer **read-only**:
 card text is untrusted input to an LLM. The token is shown once; only its wrap is stored.
 
@@ -222,9 +222,12 @@ all agree. On `http://localhost` everything also works for local testing. If
 log says so. Set `OAUTH_ENABLED=0` to turn OAuth off entirely (`msk_` tokens keep
 working), or `OAUTH_DCR_ENABLED=0` to require manually provisioned clients.
 
-Revoke an app any time in the web UI under *Agent access → Connected apps*; revoking
+Revoke an app any time in the web UI under *Agent → Connected apps*; revoking
 kills its access and refresh tokens immediately. Disabling or deleting an account
-does the same.
+does the same. The *Agent* tab also has copy-paste setup steps for Claude,
+ChatGPT, and Gemini web, and an activity log: every MCP tool call records only
+the tool name, client, time, and result (never card text or prompts), keeping
+the last 500 calls per account.
 
 ### Request/scope flow for the web UI
 
