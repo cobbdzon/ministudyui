@@ -145,6 +145,32 @@ async function main(): Promise<void> {
       console.log('token revoked');
       break;
     }
+    case 'oauth-client-create': {
+      const label = String(flags.label ?? '').trim();
+      const redirectUris = String(flags['redirect-uri'] ?? '')
+        .split(',').map((s) => s.trim()).filter(Boolean);
+      if (!label || !redirectUris.length) {
+        throw new Error('oauth-client-create requires --label and --redirect-uri');
+      }
+      const scope = String(flags.scope ?? 'ministudy.read ministudy.write offline_access');
+      const created = auth.createOAuthClient({
+        clientName: label,
+        redirectUris,
+        scope,
+        tokenEndpointAuthMethod: 'client_secret_basic',
+        source: 'manual',
+      });
+      console.log(`CLIENT ID: ${created.clientId}`);
+      console.log(`CLIENT SECRET (shown once): ${created.clientSecret}`);
+      break;
+    }
+    case 'oauth-client-list':
+      console.log(JSON.stringify(auth.listOAuthClients(), null, 2));
+      break;
+    case 'oauth-client-delete':
+      auth.deleteOAuthClient(String(flags.id ?? ''));
+      console.log('client deleted');
+      break;
     case 'export': {
       const user = findUser(userName);
       const passphrase = promptHidden('Passphrase');
