@@ -182,7 +182,7 @@ function getSingleA(params: URLSearchParams, key: string): string | undefined {
 function safeState(params: URLSearchParams): string | undefined {
   const s = params.get('state');
   if (s === undefined || s === null) return undefined;
-  if (s.length > 512 || /[\u0000-\u001f\u007f]/.test(s)) return undefined;
+  if (s.length > ob.OAUTH_STATE_MAX_LENGTH || /[\u0000-\u001f\u007f]/.test(s)) return undefined;
   return s;
 }
 
@@ -244,7 +244,7 @@ function validateAuthorizeParams(c: Context, params: URLSearchParams): Validated
     if (!okRes) throw new AuthorizeFailure('trusted', 'invalid_target', 'Resource does not match this server');
   }
   const state = getSingleA(params, 'state');
-  if (state !== undefined && (state.length > 512 || /[\u0000-\u001f\u007f]/.test(state))) {
+  if (state !== undefined && (state.length > ob.OAUTH_STATE_MAX_LENGTH || /[\u0000-\u001f\u007f]/.test(state))) {
     throw new AuthorizeFailure('trusted', 'invalid_request', 'Invalid state');
   }
   return {

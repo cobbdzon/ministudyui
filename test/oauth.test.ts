@@ -551,6 +551,21 @@ describe('authorize endpoint', () => {
     const httpsPort = await authorizeReq(authzQuery(client.clientId, { redirect_uri: 'https://app.example.com:8443/callback' }));
     expect(httpsPort.status).toBe(400);
   });
+  test('Gemini-length state (1112 chars) round-trips; over-max rejected without echo', async () => {
+    const client = makeClient();
+    const longState = 'A'.repeat(1112); // Gemini (web) sends a 1112-char state
+    const ok = await authorizeReq(authzQuery(client.clientId, { state: longState }));
+    expect(ok.status).toBe(302);
+    const loc = ok.headers.get('location') ?? '';
+    expect(loc).toContain('/#authorize?');
+    expect(fragmentParams(loc).get('state')).toBe(longState);
+    const tooLong = await authorizeReq(authzQuery(client.clientId, { state: 'A'.repeat(ob.OAUTH_STATE_MAX_LENGTH + 1) }));
+    expect(tooLong.status).toBe(302);
+    const errLoc = tooLong.headers.get('location') ?? '';
+    expect(errLoc).toContain('error=invalid_request');
+    expect(errLoc).toContain('error_description=Invalid+state');
+    expect(new URL(errLoc).searchParams.get('state')).toBeNull();
+  });
 });
 
 describe('consent flow + code exchange (HTTP)', () => {
@@ -613,6 +628,16 @@ describe('consent flow + code exchange (HTTP)', () => {
     } finally { session.destroy(sid2); }
     const grantsAfter = (authDb.prepare('SELECT COUNT(*) AS n FROM oauth_grants WHERE user_id=?').get(u.id) as { n: number }).n;
     expect(grantsAfter).toBe(grantsBefore);
+  });
+
+  test('long Gemini-length state survives authorize-info, consent and redirect', async () => {
+    const u = await makeUser();
+    const client = makeClient();
+    const longState = 'B'.repeat(1112);
+    const { code, redirect, info } = await httpConsent(u, client.clientId, { state: longState });
+    expect(info.state).toBe(longState);
+    expect(code).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    expect(new URL(redirect).searchParams.get('state')).toBe(longState);
   });
 
   test('happy write flow: tokens, /mcp 30 tools, pending cleared, reuse revokes', async () => {

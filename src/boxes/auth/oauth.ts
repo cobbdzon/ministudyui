@@ -11,6 +11,9 @@ export const OAUTH_CODE_PRUNE_SECONDS = 3600;
 export const OAUTH_TOKEN_PRUNE_SECONDS = 30 * 86400;
 export const OAUTH_DCR_CLIENT_TTL_SECONDS = 30 * 86400;
 export const OAUTH_MAX_CLIENTS = 500;
+// Gemini (web) sends a 1112-char opaque state; no spec limit exists. Keep
+// shared/schemas.ts OAuthConsentSchema in sync.
+export const OAUTH_STATE_MAX_LENGTH = 2048;
 export const OAUTH_DCR_RATE_MAX = 20;
 export const OAUTH_DCR_RATE_WINDOW_MS = 10 * 60_000;
 export const OAUTH_TOKEN_FAIL_MAX = 3;

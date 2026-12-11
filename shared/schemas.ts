@@ -242,7 +242,8 @@ export const OAuthConsentSchema = z.object({
   code_challenge_method: z.literal('S256'),
   scope: z.string().min(1).max(256),
   resource: z.string().max(2048).optional(),
-  state: z.string().max(512).optional(),
+  // Keep in sync with OAUTH_STATE_MAX_LENGTH (Gemini sends a 1112-char state).
+  state: z.string().max(2048).optional(),
   decision: z.enum(['allow', 'deny']),
   mode: z.enum(['read', 'write']).optional(),
 });
