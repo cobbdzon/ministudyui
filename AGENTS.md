@@ -1,6 +1,8 @@
 # AGENTS.md — ministudyui
 
-Read this before exploring. Multi-user, per-user-encrypted build on branch `encrypted-multiuser`.
+Read this before exploring. Multi-user, per-user-encrypted build on `main`. (The
+`electrobun-port` branch carries its own divergent AGENTS.md for a different
+single-file/desktop architecture — this file does not describe that branch.)
 
 ## What this is
 
@@ -17,8 +19,8 @@ Streamable HTTP MCP server at `/mcp` in the same process, so web live-updates fi
 MCP tool mutates data. HTTP handlers and MCP registrations are thin adapters; domain logic
 lives in boxes.
 
-Storage: `<DATA_DIR>/auth.db` (users, invites, key wraps, agent tokens — own schema,
-`user_version = 1`), one `<DATA_DIR>/users/<numeric-id>.db` per user (the study schema,
+Storage: `<DATA_DIR>/auth.db` (users, invites, key wraps, agent tokens, OAuth clients/grants —
+own schema, `user_version = 2`), one `<DATA_DIR>/users/<numeric-id>.db` per user (the study schema,
 `user_version = 6`), and `<DATA_DIR>/shared.db` (shared quizzes — own schema,
 `user_version = 1`, **plaintext by design**). File names are numeric ids, never usernames.
 No `user_id` columns in user DBs: isolation comes from separate files. Username
@@ -80,31 +82,82 @@ sequenceDiagram
 
 ```sh
 bun install
-bun run seed              # create DATA_DIR + auth.db schema, NO users
-bun run seed:demo         # create 'demo' user (DEMO_PASSPHRASE, insecure default) + sample data
-bun run start             # build assets + start HTTP server (default 127.0.0.1:3000)
-bun run dev               # watch server + rebuild SCSS
+bun run seed              # create DATA_DIR + auth.db and shared.db schemas, NO users (server boot ensures these too)
+bun run seed:demo         # create 'demo' user (DEMO_PASSPHRASE, insecure default) + sample data (seed:demo makes NO shared.db; server boot creates it)
+bun run start             # build brand assets (og-image.png only — NOT CSS; build SCSS first on a fresh clone) + start HTTP server (default 127.0.0.1:3000)
+bun run dev               # build assets, watch server + watch-rebuild SCSS
 bun run user <cmd>        # local admin CLI (see below)
-bun run backup            # VACUUM INTO backup of auth.db + every user DB
-bun run migrate:legacy -- --user <name> [--legacy <path>] [--dry-run]
+bun run backup            # VACUUM INTO backup of auth.db + shared.db + every user DB (existing files only), pruned to BACKUP_KEEP
+bun run migrate:legacy -- --user <name> [--legacy <path>] [--dry-run]   # --legacy defaults to <DATA_DIR>/ministudy.db; --user required
 bun test
 bun run typecheck
-bunx sass web/scss:web/css --no-source-map
-bun run assets
+bunx sass web/scss:web/css --no-source-map   # one-shot CSS build (required once on a fresh clone, before `bun run start`)
+bun run sass              # sass --watch web/scss:web/css (used by `bun run dev`)
+bun run assets            # render web/og-image.svg -> web/og-image.png (@resvg/resvg-js)
 ```
 
-`bun run user` commands: `create`, `list`, `passwd`, `recovery-reset`, `invite-create`,
-`invite-list`, `disable`, `enable`, `delete`, `token-create --user <n> --label <l> [--read-only]`,
-`token-list`, `token-revoke --id <id>`, `export --user <n> [--out <file>]`.
+`bun run user` commands (`--user <username>` — a username, not a numeric id — is required on
+every command except `create` and `recovery-reset`): `create [--user <name>]`, `list`,
+`passwd --user <n>`, `recovery-reset`, `invite-create --user <admin> [--ttl <seconds>]`
+(default TTL 7 days), `invite-list`, `disable --user <n>`, `enable --user <n>`,
+`delete --user <n>` (also removes the user's shared snapshots), `token-create --user <n>
+--label <l> [--read-only]`, `token-list --user <n>`, `token-revoke --user <n> --id <id>`,
+`oauth-client-create --label <l> --redirect-uri <uri>[,<uri>...] [--scope <scopes>]`,
+`oauth-client-list`, `oauth-client-delete --id <client_id>`,
+`export --user <n> [--out <file>]` (default `ministudy-export-<username>.json` in cwd).
+Only the first created user is admin — `create` will not mint another one; use invites.
 Hidden prompts are used for secrets; `MINISTUDY_PASSPHRASE` allows non-interactive use.
 
-## Environment (real env vars; `.env*` is NOT loaded)
+## Docker
+
+Tracked deployment files: `Dockerfile`, `docker-compose.yml`, `.env.example`, `.dockerignore`.
+
+```sh
+cp .env.example .env        # REQUIRED first step (see below)
+docker compose up -d --build
+docker compose exec ministudy bun run backup   # scripts/ + package.json ship in the image; DATA_DIR=/data is baked in
+```
+
+- **Mandatory first step:** `docker compose up` fails without `.env`. That one file does
+  double duty: Compose reads it for interpolation (`${PORT}`, `${PUID}`/`${PGID}`) *and*
+  injects it into the container via `env_file`. Set `PORT` in the file, not only in the
+  shell — otherwise the published port mapping and the container's listen port can diverge.
+- **Image shape:** two-stage `oven/bun`. The build stage installs all deps and runs
+  `bunx sass` + `bun run assets` (CSS and `og-image.png` are generated there and are
+  gitignored in the repo); the runtime stage (`oven/bun:1-slim`) installs production deps
+  only and copies `src/`, `shared/`, `web/`, `scripts/`. Runtime runs as the unprivileged
+  `bun` user with a `HEALTHCHECK` against `GET /api/auth/status`.
+- **CMD bypasses `bun run start`:** the image runs `bun src/http/server.ts` directly —
+  do not expect `start`'s asset-building behavior inside the container (it's already done).
+- **Localhost-only defaults do NOT apply in the image:** it bakes in `DATA_DIR=/data`,
+  `BIND_HOST=0.0.0.0`, `NODE_ENV=production`. Terminate TLS in front and set
+  `PUBLIC_ORIGIN` as you would a bare-metal deployment. Compose service: `ministudy`
+  (build `.`, image `ministudyui:local`), ports `${PORT:-3000}:${PORT:-3000}`, volume
+  `./data:/data`, `user: "${PUID:-1000}:${PGID:-1000}"`.
+- **Bind-mount ownership gotcha:** `./data:/data` shadows the image's `chown bun:bun /data`,
+  so the host directory must be writable by `PUID:PGID`.
+- `.env`/`.env.*` are excluded from the build context via `.dockerignore` (except
+  `.env.example`) — secrets are never baked into image layers. On first boot the server
+  creates `auth.db`/`shared.db` under `/data` and the Setup screen creates the first admin.
+
+## Environment (real env vars)
+
+The application code never parses dotenv files itself — it only reads `process.env`.
+Two supported run modes nevertheless supply them, and both land in `process.env`:
+**Bun auto-loads `.env`/`.env.*` from the project directory** for local `bun run`
+invocations (verified empirically: with a scrubbed environment, vars present in the repo
+`.env` are visible to a Bun process run from the repo root), and **Compose injects `.env`
+via `env_file`** (see Docker above). So "real env vars" means: check the actual process
+environment, not the mere presence or absence of a `.env` file. `.env.example` (tracked)
+documents the production-shaped subset intended for Docker; it omits `DATA_DIR` (baked to
+`/data` in the image), `MAX_SHARED_DB_MB`, `MAX_SHARED_QUIZZES_PER_USER`,
+`MINISTUDY_PASSPHRASE` and `AUTH_THROTTLE_BASE_MS`.
 
 | Variable | Default | Notes |
 | --- | --- | --- |
-| `DATA_DIR` | `<repo>/data` | Root for `auth.db` and `users/`. |
+| `DATA_DIR` | `<repo>/data` | Root for `auth.db`, `shared.db` and `users/`. The default resolves from the source tree (`src/boxes/paths.ts`), independent of cwd; a relative value resolves against the process cwd. `/data` in the Docker image. |
 | `PORT` | `3000` | HTTP port. |
-| `BIND_HOST` | `127.0.0.1` | Bind address. Defaults stay localhost-only. |
+| `BIND_HOST` | `127.0.0.1` | Bind address. Defaults stay localhost-only (`0.0.0.0` is baked into the Docker image — see Docker). |
 | `PUBLIC_ORIGIN` | unset | e.g. `https://study.example.com`; adds its host to `ALLOWED_HOSTS`, enables `Secure` cookie + HSTS when https. |
 | `ALLOWED_HOSTS` | `127.0.0.1:<PORT>,localhost:<PORT>` + `PUBLIC_ORIGIN` host | Comma-separated Host header allow-list. |
 | `TRUST_PROXY` | unset | Set to `1` to use `X-Forwarded-For` for throttling. |
@@ -115,20 +168,26 @@ Hidden prompts are used for secrets; `MINISTUDY_PASSPHRASE` allows non-interacti
 | `BACKUP_KEEP` | `14` | Number of timestamped backup directories to retain. |
 | `MAX_OPEN_USER_DBS` | `32` | LRU cap for open per-user DB handles. |
 | `DEMO_PASSPHRASE` | `insecure-demo-passphrase` | Used only by `seed:demo`. |
-| `MINISTUDY_PASSPHRASE` | unset | Non-interactive CLI helper. |
-| `AUTH_THROTTLE_BASE_MS` | `1000` | Test-only throttle tuning. |
+| `MINISTUDY_PASSPHRASE` | unset | Non-interactive CLI helper (`user`, `migrate-legacy` passphrase prompts). |
+| `MINISTUDY_AGENT_TOKEN` | unset | **Client-side only** — referenced by the repo's `opencode.json` MCP header (`{env:...}`). The server never reads it; MCP clients prove possession with the bearer token itself. |
+| `OAUTH_ENABLED` | unset (on) | Set to `0` to disable OAuth discovery/registration/authorize/token/revoke (handler-level 404) and return plain `Bearer` from `/mcp`; `msk_` agent tokens keep working. An invalid `PUBLIC_ORIGIN` (must be a valid https origin) also fails OAuth closed with a boot warning. |
+| `OAUTH_DCR_ENABLED` | unset (on) | Set to `0` to disable dynamic client registration (the `registration_endpoint` is then omitted from AS metadata); use `oauth-client-create` CLI clients instead. |
+| `AUTH_THROTTLE_BASE_MS` | `1000` | Login-throttle base delay. Tests set this (`1`/`60000`); the auth box honors it whenever set, production included. |
+| `PUID` / `PGID` | `1000` (compose default) | **Docker Compose only** — never read by the server. Sets the container's `user:` and determines who must be able to write the `./data` bind mount. |
+| `NODE_ENV` | unset (`production` in the Docker image) | Image metadata only — no server code reads it. |
 
 ## Layout
 
 ```
 shared/            types.ts (type-only), schemas.ts (Zod v4 HTTP/import schemas)
 src/boxes/
+  paths.ts         all DATA_DIR-derived paths (auth.db, users/<numeric-id>.db, shared.db) + REPO_ROOT
   store/           SQLite helpers, schema.sql (v6), migrations 1..6
   auth/            auth.db schema + identity, wraps, invites, agent tokens, throttling
   vault/           HKDF/HMAC/AES-GCM primitives, field seal/open, DEK wraps, base32
   scope/           AsyncLocalStorage<UserContext>, current()/run(), test fallback
   userdb/          per-user DB registry: lazy open, pragmas, LRU + leases
-  library/         decks, cards, quizzes, questions, importBundle  ← field mappers
+  library/         decks, cards, quizzes, questions (incl. quizOutline/questionUpdate/questionDelete), importBundle  ← field mappers
   study/           queue, review, undo, cardSchedule, stats, deckSummaries
   attempts/        start, get, restart, answer, submit, gradeAnswer, pending, list
   grader/ srs/ latex/   grading, scheduling, LaTeX validation
@@ -139,42 +198,46 @@ src/boxes/
   errors.ts        AppError + codes -> HTTP status
 src/http/
   app.ts           Hono app: all routes, middleware, security headers, config
-  server.ts        opens auth.db + shared.db, Bun.serve
+  server.ts        ensures DATA_DIR/users/, opens+migrates auth.db + shared.db, Bun.serve
   config.ts        env-driven network/session config
   session.ts       in-memory sessions (keys live here only)
   mcp.ts           /mcp bearer-token auth + stateless Streamable HTTP transport
   static.ts        web/ + shared/ + vendor JS, path-traversal guard
   validate.ts      Zod validator wrapper
 src/mcp/tools.ts   tool registration (shared by /mcp; read-only mode)
-web/               browser app, no bundler; see below
-scripts/           seed, seed-demo, user, backup, migrate-legacy, smoke, build-assets
+web/               browser app, no bundler; see below (`messages.json` = user-facing copy, fetched by `messages.ts`; `pending.ts` = stall-feedback chip)
+scripts/           seed, seed-demo, user, backup, migrate-legacy, smoke (local-only Playwright screenshots: hard-coded Chromium path, expects a server already on :3000; no npm script), build-assets
 test/              bun:test + node:test suites, mechanical security tests, fixtures
+Dockerfile / docker-compose.yml / .env.example / .dockerignore   container deployment (see Docker)
+opencode.json      repo-local OpenCode MCP client config (127.0.0.1:3000/mcp, bearer via {env:MINISTUDY_AGENT_TOKEN})
+README.md          user-facing docs: quick start, hosting, backups/upgrading, threat model
 ```
 
 ## Conventions and gotchas
 
 - **Imports use `.js` extensions** for local TS. `shared/types.ts` must stay type-only (web uses `import type`). Boxes import it as `../../../shared/types.js`, HTTP/MCP as `../../shared/types.js`.
-- **Naming boundary:** boxes take camelCase; HTTP JSON and MCP args use snake_case; adapters map.
+- **Naming boundary:** boxes take camelCase; HTTP JSON and MCP args use snake_case; adapters map. Exception: the context box speaks the snake_case `UiContext` DTO in both directions (`context.write` takes the validated JSON unwrapped, `context.read`/`current` return snake_case, and the `current_context` MCP tool returns it verbatim).
 - **Shell menus:** new account or utility actions go in the shared `web/shell-menu.ts` definition so the desktop popover and mobile sheet stay in sync.
-- **Scope:** every box function resolves its DB via `store.run/get/all/count/tx` → `scope.current()`. A missing scope throws `UNAUTHENTICATED`. Tests call `store.open(':memory:')`, which installs a fixed-key test fallback; production never opens in-memory DBs. Long-lived async work (SSE timers) captures the context at subscribe time and re-enters `scope.run` on every tick.
+- **Scope:** study-domain box functions (library/study/attempts/context/changefeed/export) resolve their DB via `store.run/get/all/count/tx` → `scope.current()`, and vault seal/open use its keys. The auth box is deliberately scope-free and the shared box is hybrid: both use explicit `store.*On(db)` helpers on their own handles (shared still reads `scope.current().userId` and re-enters the caller's scope through library calls). A missing scope throws `UNAUTHENTICATED` — never require scope on pre-auth paths (login, the session middleware's user lookup). Tests use in-memory DBs: `store.open(':memory:')` installs a fixed-key test fallback (`scope.devContext`), and some suites construct `Database(':memory:')` and run `scope.run` explicitly; production entry points never open in-memory DBs. Long-lived async work (SSE timers) captures the context at subscribe time and re-enters `scope.run` on every tick.
 - **Vault:** `vault.seal(table,column,value)` / `vault.open(...)` use `scope.current().keys.enc`, AAD `table.column`, format `enc1:` + base64url(nonce‖ct‖tag). `vault.indexValue(lowercase)` derives the blind index for `decks.name_key`. Only `node:crypto` primitives. No custom crypto.
 - **Adding a content column checklist:** (1) add `vault.seal` on every INSERT/UPDATE and `vault.open` on every SELECT in the owning box, including import/export, update and search paths; (2) remove any DB `CHECK (length(...))` / `json_valid(...)` on the encrypted column (ciphertext is larger); (3) add the column to `ENCRYPTED` in `test/encryption.test.ts` and add a canary to `writeAllCanaries`; (4) if it needs lookup/sort, add a blind index or JS-side sort; (5) re-run typecheck + tests + crypto review.
-- **Plaintext metadata (documented):** ids, positions, timestamps, SRS numerics/`due_at`, `ignored`, ratings, `prev_state_json`, `question_order_json`, question kind, status, scores, `graded_by`, `source`, counts, `decks.name_key`.
-- **Shared library exception:** `shared.db` is entirely plaintext on purpose — only quiz snapshots an owner explicitly published. Publishing is confirmed in the UI, never automatic; answers are visible to any signed-in reader. `unpublish` is owner-only (admins may remove any), account deletion removes that user's snapshots, and import re-seals the copy under the reader's keys via `library.importBundle`. Source deletion does not automatically unpublish a snapshot. Treat every shared field as **untrusted cross-user input**: render only through `web/math.ts` (`esc`/`mdi`/`md`, KaTeX `trust: false`) and never inject raw HTML; malformed plaintext JSON is parsed defensively in the `shared` box.
+- **Plaintext metadata (documented):** ids, positions, timestamps, SRS numerics/`due_at`, `ignored`, ratings, `prev_state_json`, `question_order_json`, question kind, status, scores, `graded_by`, `source`, counts, `decks.name_key`. The maintained, test-enforced allowlist is `PLAINTEXT` in `test/encryption.test.ts` (26 plaintext TEXT columns vs 13 encrypted; non-TEXT numerics such as `quizzes.shuffle` and `questions.points` are likewise plaintext) — treat that set as the source of truth when classifying a column.
+- **Shared library exception:** `shared.db` is entirely plaintext on purpose — only quiz snapshots an owner explicitly published. Publishing is confirmed in the UI, never automatic; answers are visible to any signed-in reader. `unpublish` is owner-only (HTTP admins may remove any via `allowAny`; the MCP `shared_quiz_unpublish` tool passes no such flag, so it stays owner-only there), account deletion removes that user's snapshots (the HTTP admin route and the CLI call `shared.deleteAllForUser` after `auth.deleteUser` — the auth box itself never touches `shared.db`), and import re-seals the copy under the reader's keys via `library.importBundle`. Source deletion does not automatically unpublish a snapshot (the exported `shared.unpublishForSource` helper is currently unused). Treat every shared field as **untrusted cross-user input**: render only through `web/math.ts` (`esc`/`mdi`/`md`, KaTeX `trust: false`) and never inject raw HTML; malformed plaintext JSON is parsed defensively in the `shared` box.
 - **Schema/migrations:** `schema.sql` is the v6 base; migrations in `store.migrate()` are guarded and never renumber. Opening a v1–v5 user DB as a normal user DB is an error; only `migrate:legacy` may read it. DB columns are snake_case; JS writes ISO timestamps.
 - **Constraints:** deck names unique via blind index `name_key` (NOCASE semantics replicated in JS); one quiz per deck; questions unique per `(quiz_id, position)`; answers unique per `(attempt_id, question_id)`.
-- **Errors:** `AppError(code, ...)`. Codes include `UNAUTHENTICATED` → 401. `FORBIDDEN` → 403. HTTP envelope `{code,message,field?,hint?}`.
-- **Auth:** invite-only registration. `setup` only with zero users (first user is admin). Admins manage accounts but never see other users' content or keys. Sessions are memory-only; logout/t TTL/disable clears them. Login throttling per username + IP with identical unknown-user/wrong-passphrase responses.
-- **MCP:** `/mcp` uses `Authorization: Bearer msk_<tokenId>.<secret>` only (never query strings), validates Origin when present, has per-IP failed-auth throttling and per-token body/rate limits, and is stateless (`enableJsonResponse`, no session id). GET/DELETE → 405. A read-only token does not register mutating tools. A web-session cookie does not authenticate `/mcp`. Tool names/descriptions/input schemas are pinned by `test/fixtures/mcp-tools.snapshot.json`.
-- **Web:** no bundler. `index.html` import map + hashed CSP; module scripts are `.js` URLs transpiled from `.ts` on request. `?mock=1` and `?mock=1&auth=locked` keep working; edit SCSS, never generated CSS (`web/scss/app.scss` is orphaned). Reusable MD3 search widget lives in `web/search-bar.ts` (`searchBar`, `searchFilterChip`, `wireSearchBar`); shared library UI is `web/views/shared.ts` at `#/shared`.
-- **Security:** Host/Origin allow-list on every request; CSP (`script-src 'self' 'sha256-<importmap>'`, no unsafe-inline), `nosniff`, `no-referrer`, `X-Frame-Options: DENY`, HSTS when https. Mutating `/api` routes require JSON content-type and have a 2 MiB cap. Never log secrets; redact `Authorization`/`Cookie`.
+- **Errors:** `AppError(code, ...)`. Codes include `UNAUTHENTICATED` → 401. `FORBIDDEN` → 403 — except the per-user HTTP rate limit (600 requests/min in the session middleware), which returns 429 with code `FORBIDDEN`. HTTP envelope `{code,message,field?,hint?}`.
+- **Auth:** invite-only registration. `setup` only with zero users (first user is admin). Admins manage accounts but never see other users' content or keys. Sessions are memory-only; logout, TTL expiry, disable and deletion destroy them (disabling also revokes all of the user's agent tokens). Login throttling per username + IP with identical unknown-user/wrong-passphrase responses.
+- **MCP:** `/mcp` uses `Authorization: Bearer msk_<tokenId>.<secret>` (agent token) or `Bearer mso_<tokenId>.<secret>` (OAuth access token) only (never query strings), validates Origin when present, has per-IP failed-auth throttling and a per-request 2 MiB body cap (`maxRequestBodySize` on the transport) — there is no rate limit on successful MCP requests — and is stateless (`enableJsonResponse`, no session id). GET/DELETE → 405. A read-only token does not register mutating tools (30 tools for a write token, 13 for read-only, verified via `tools/list`). A web-session cookie does not authenticate `/mcp`. Tool names/descriptions/input schemas are pinned by `test/fixtures/mcp-tools.snapshot.json`.
+- **OAuth (connectors):** opaque OAuth 2.1 (PKCE S256, DCR + manual clients, no CIMD/JWT) in the auth box + `src/http/oauth.ts`. Discovery at `/.well-known/oauth-protected-resource[/mcp]` and `/.well-known/oauth-authorization-server` + `/.well-known/openid-configuration`; issuer is `PUBLIC_ORIGIN` (valid https only, fail-closed) else per-request loopback `http://<host>`. Scopes `ministudy.read|ministudy.write|offline_access`; access 1 h, code 10 min single-use, refresh 90 d rotating with reuse revoking the grant family. Protocol errors are RFC `{error,error_description}`; consent/grants live at `/api/oauth/authorize-info|consent|grants` (session, normal envelope). Tokens wrap the user's subkeys exactly like agent tokens; disabling/deleting a user kills OAuth grants too.
+- **Web:** no bundler. `index.html` import map + hashed CSP from the middleware (but see the Security gotcha — that header does not reach static responses today); module scripts are `.js` URLs transpiled from `.ts` on request. `?mock=1` and `?mock=1&auth=locked` keep working; edit SCSS, never generated CSS (`web/scss/app.scss` is orphaned — it compiles to the unlinked `web/css/app.css`; `index.html` links only tokens/base/components/views/micro-interactions CSS). Reusable MD3 search widget lives in `web/search-bar.ts` (`searchBar`, `searchFilterChip`, `wireSearchBar`); shared library UI is `web/views/shared.ts` at `#/shared`.
+- **Security:** Host/Origin allow-list on every request. The `*` middleware sets CSP (`script-src 'self' 'sha256-<importmap>'`, no unsafe-inline), `nosniff`, `no-referrer`, `X-Frame-Options: DENY`, HSTS when https — **but those headers only reach responses built through the Hono context** (all `/api` JSON and the SSE stream, verified by probe). **Static file responses are bare:** `serveStatic`/`send()` in `src/http/static.ts` return raw `new Response(...)` (including its 403/404s), bypassing the context headers, so `/`, `/app.js`, CSS, fonts and KaTeX currently ship with no CSP/`nosniff`/etc. Don't assume CSP protects the document — the render-path discipline above (`web/math.ts`, escaped raw HTML) is what stands between hostile content and the DOM today. Mutating `/api` routes with JSON bodies require an `application/json` content-type (middleware + the stricter check in `validate.ts`; bodyless POSTs such as attempt submit and shared import are exempt) and sit behind a **2 MiB `Content-Length` cap** in the session middleware — header-based, so chunked bodies are not measured there (the `/mcp` transport cap is byte-accurate). Never log secrets; redact `Authorization`/`Cookie`.
 
 ## HTTP routes (`src/http/app.ts`)
 
 Public: `GET /api/auth/status`, `POST /api/auth/{setup,login,logout,recover,register}`.
 Admin (session + admin): `/api/admin/users` GET, `/api/admin/invites` GET/POST,
 `PATCH /api/admin/users/:id`, `DELETE /api/admin/users/:id`.
-Session-only: `/api/agent-tokens` GET/POST, `DELETE /api/agent-tokens/:id`, `GET /api/export`,
+Session-only: `POST /api/auth/change-passphrase` (session-gated despite the `/auth` prefix — it is not in the public set), `/api/agent-tokens` GET/POST, `DELETE /api/agent-tokens/:id`, `GET /api/export`,
 `/api/events` (SSE), decks/cards/review/quizzes/import/attempts/grading/stats/latex/ui-context
 as before. Shared library: `GET /api/shared/quizzes`, `GET /api/shared/quizzes/:id`,
 `GET /api/shared/status?quiz_id=`, `POST /api/shared/quizzes` (publish/republish),
@@ -183,7 +246,13 @@ MCP endpoint (bearer auth, not a cookie route).
 
 ## Tests
 
-`bun test`: scope, vault primitives (RFC 5869 KATs), auth, HTTP auth/security, MCP parity/auth,
-encryption canary + column coverage, export round trip, migration, shared-library plaintext/import
-boundary (`test/shared.test.ts`), plus the original smoke/http/context/schedule/markdown suites.
-Gate: `bun run typecheck && bun test`. No linter configured.
+`bun test`: scope/userdb, vault primitives (RFC 5869 KATs), auth, HTTP auth/security,
+hardening regressions from the adversarial review (`test/hardening.test.ts` — MCP subkey
+zeroing, SSE session recheck, invite validation before scrypt, constant-time hash lookups),
+MCP parity/auth + tool snapshot, encryption canary + column coverage, export round trip,
+migration, shared-library plaintext/import boundary (`test/shared.test.ts`) and its XSS pin
+(`test/share-xss.test.ts`), pending-chip state machine (`test/pending.test.ts`), shell-menu
+sync (`test/shell-menu.test.ts`), plus the original smoke/http/context/schedule/markdown suites.
+(The tracked `test/fixtures/mcp-tools.phase0.json` is no longer referenced by any test; the
+snapshot above is the pinned one.)
+Gate: `bun run typecheck && bun test && bun audit` (verified green: 170 tests / 19 files). No linter configured.
