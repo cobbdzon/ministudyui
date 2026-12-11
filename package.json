@@ -6,6 +6,7 @@
     "assets": "bun scripts/build-assets.ts",
     "start": "bun run assets && bun src/http/server.ts",
     "test": "bun test",
+    "audit": "bun audit",
     "typecheck": "tsc --noEmit",
     "seed": "bun scripts/seed.ts",
     "seed:demo": "bun scripts/seed-demo.ts",
