@@ -134,7 +134,9 @@ there are no composition rules. Sessions live in memory only (sliding
 ## Connect an MCP client
 
 MCP is served from the same process at `/mcp` (stateless Streamable HTTP, JSON responses).
-It is **bearer-token only** — a web-session cookie does not authenticate it. Create a token
+A web-session cookie does not authenticate it. Two bearer credentials work:
+**OAuth 2.1** (for connector clients like Claude, ChatGPT and Gemini — see below) and
+**agent tokens** (`msk_…`, unchanged header flow). Create an agent token
 in the web UI (*more* sheet → Agent access) or via
 `bun run user token-create --user <name> --label <label> [--read-only]`. Prefer **read-only**:
 card text is untrusted input to an LLM. The token is shown once; only its wrap is stored.
@@ -185,9 +187,44 @@ claude mcp add --transport http ministudyui https://study.example.com/mcp \
 
 `/mcp` validates `Origin` when present (DNS-rebinding defense), never accepts tokens in
 URLs, has a body-size cap and failed-auth throttling, and returns 401 with
-`WWW-Authenticate: Bearer` on any auth failure. `GET`/`DELETE` return 405. Read-only tokens
-do not even register mutating tools. **Connectors that only speak OAuth are not supported**;
-OAuth is a possible future phase.
+`WWW-Authenticate: Bearer` on any auth failure (plus OAuth discovery parameters when
+OAuth is enabled). `GET`/`DELETE` return 405. Read-only tokens
+do not even register mutating tools.
+
+### OAuth connectors (Claude, ChatGPT, Gemini)
+
+OAuth 2.1 with opaque access tokens and PKCE (S256) is built in, so these clients can
+connect without a pasted `msk_` token:
+
+- **Claude** (claude.ai / Desktop / Cowork custom connector, or Claude Code): add a
+  custom remote connector with URL `https://<host>/mcp` and choose OAuth. Claude
+  discovers metadata, registers dynamically (DCR) and protects the flow with PKCE.
+  For Claude Code on this machine, loopback redirects (`http://localhost/callback`)
+  work against a local server too.
+- **ChatGPT** (developer mode connector): enter the server URL, choose OAuth. DCR
+  registers ChatGPT automatically; alternatively create a predefined client with
+  `bun run user oauth-client-create --label chatgpt --redirect-uri <uri>` and paste
+  its `client_id`/`client_secret`.
+- **Gemini** (custom app / Developer Mode, or Gemini Enterprise): use DCR when
+  offered, or paste a manual client from
+  `bun run user oauth-client-create --label gemini --redirect-uri <uri>`.
+  The Gemini Enterprise redirect URI is
+  `https://vertexaisearch.cloud.google.com/oauth-redirect`.
+
+Scopes are `ministudy.read`, `ministudy.write` and `offline_access`. The consent
+screen shows the app's requested name and — importantly — the redirect host you will
+be sent to; you can downgrade write to read-only there.
+
+Public connector use needs a **public HTTPS origin**: set `PUBLIC_ORIGIN=https://<host>`
+(behind your TLS terminator) so discovery metadata, `iss` values and redirect checks
+all agree. On `http://localhost` everything also works for local testing. If
+`PUBLIC_ORIGIN` is set but invalid, OAuth disables itself fail-closed and the boot
+log says so. Set `OAUTH_ENABLED=0` to turn OAuth off entirely (`msk_` tokens keep
+working), or `OAUTH_DCR_ENABLED=0` to require manually provisioned clients.
+
+Revoke an app any time in the web UI under *Agent access → Connected apps*; revoking
+kills its access and refresh tokens immediately. Disabling or deleting an account
+does the same.
 
 ### Request/scope flow for the web UI
 
