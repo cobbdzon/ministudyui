@@ -1,6 +1,6 @@
 import { api, errorMessage } from './api.js';
 import { pending } from './pending.js';
-import type { AdminUser, AgentToken, AuthStatus, AuthUser } from './api.js';
+import type { AdminUser, AgentToken, AuthStatus, AuthUser, OAuthGrant } from './api.js';
 import { icon } from './icons.js';
 import { escapeHtml } from './math.js';
 import {
@@ -20,6 +20,7 @@ import * as attempt from './views/attempt.js';
 import * as grading from './views/grading.js';
 import * as stats from './views/stats.js';
 import * as importView from './views/import.js';
+import * as authorizeView from './views/authorize.js';
 
 const appEl = document.getElementById('app');
 if (!appEl) throw new Error('#app not found');
@@ -993,6 +994,20 @@ function tokenRow(token: AgentToken): string {
   </div>`;
 }
 
+function oauthGrantRow(grant: OAuthGrant): string {
+  return `<div class="auth-row">
+    <div class="auth-row__main">
+      <div class="auth-row__title">${escapeHtml(grant.client_name)}
+        <span class="chip chip--${grant.mode === 'read' ? 'tonal' : 'primary'}">${grant.mode === 'read' ? 'Read-only' : 'Write'}</span>
+      </div>
+      <div class="auth-row__meta">Created ${escapeHtml(relTime(grant.created_at))}${
+        grant.last_used_at ? ` · Last used ${escapeHtml(relTime(grant.last_used_at))}` : ' · Never used'
+      }</div>
+    </div>
+    <button class="btn btn--text btn--sm" type="button" data-revoke-grant="${grant.id}">Revoke</button>
+  </div>`;
+}
+
 async function openAgentDialog(): Promise<void> {
   void dialog({
     title: 'Agent access',
@@ -1016,7 +1031,13 @@ async function openAgentDialog(): Promise<void> {
         <h3 class="auth-section__title">Your tokens</h3>
         <button class="btn btn--sm" type="button" data-action="refresh">Refresh</button>
       </div>
-      <div class="auth-list" id="agent-list" aria-live="polite"></div>`,
+      <div class="auth-list" id="agent-list" aria-live="polite"></div>
+      <div class="auth-divider"></div>
+      <div class="auth-section__head">
+        <h3 class="auth-section__title">Connected apps</h3>
+        <button class="btn btn--sm" type="button" data-action="refresh-grants">Refresh</button>
+      </div>
+      <div class="auth-list" id="grant-list" aria-live="polite"></div>`,
     actions: [{ label: 'Close', value: 'close', variant: 'btn--tonal' }],
     async onMount(root) {
       const fail = wireDialogError(root);
@@ -1032,6 +1053,39 @@ async function openAgentDialog(): Promise<void> {
         }
       };
       await render();
+
+      const grantList = root.querySelector<HTMLElement>('#grant-list')!;
+      const renderGrants = async () => {
+        try {
+          const { grants } = await api.oauth.grants();
+          grantList.innerHTML = grants.length
+            ? grants.map(oauthGrantRow).join('')
+            : '<p class="auth-note">No connected apps.</p>';
+        } catch (err) {
+          grantList.innerHTML = `<p class="auth-note">${escapeHtml(errorMessage(err, copy.errors.generic))}</p>`;
+        }
+      };
+      await renderGrants();
+      root.querySelector('[data-action="refresh-grants"]')?.addEventListener('click', () => { void renderGrants(); });
+      grantList.addEventListener('click', async (e) => {
+        const target = e.target instanceof Element ? e.target : null;
+        const revokeBtn = target?.closest<HTMLElement>('[data-revoke-grant]');
+        if (!revokeBtn?.dataset.revokeGrant) return;
+        const id = Number(revokeBtn.dataset.revokeGrant);
+        const ok = await confirmDanger({
+          title: 'Revoke access?',
+          body: 'The app will lose access immediately.',
+          confirmLabel: 'Revoke access',
+        });
+        if (!ok) return;
+        try {
+          await api.oauth.revokeGrant(id);
+          toast('Access revoked', { icon: 'check_circle' });
+          await renderGrants();
+        } catch (err) {
+          toast(errorMessage(err, copy.errors.generic), { type: 'error' });
+        }
+      });
 
       root.querySelector('[data-action="refresh"]')?.addEventListener('click', () => { void render(); });
       root.querySelector('[data-action="create"]')?.addEventListener('click', async (e) => {
@@ -1330,6 +1384,25 @@ async function route(): Promise<void> {
   const main = document.getElementById('main');
   if (!main || !unlocked) return;
   const segments = parseHash();
+  const first = segments[0] || 'home';
+  const qIdx = first.indexOf('?');
+  if ((qIdx < 0 ? first : first.slice(0, qIdx)) === 'authorize') {
+    if (typeof cleanup === 'function') {
+      try { cleanup(); } catch { /* a failing unmount must not stop navigation */ }
+    }
+    cleanup = null;
+    document.body.classList.remove('focus-mode');
+    closeMoreSheet();
+    renderedView = null;
+    setActiveNav('home');
+    window.scrollTo({ top: 0, behavior: 'instant' });
+    lastHash = location.hash;
+    await authorizeView.mountAuthorize(
+      main,
+      new URLSearchParams(qIdx < 0 ? '' : first.slice(qIdx + 1)),
+    );
+    return;
+  }
   const rawViewId = segments[0] || 'home';
   const viewId: ViewId = isRoutedViewId(rawViewId) ? rawViewId : 'home';
   const view = VIEWS[viewId];

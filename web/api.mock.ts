@@ -11,8 +11,10 @@ class ApiError extends Error {
 }
 import type {
   Api, AdminInvite, AdminUser, AgentToken, AgentTokenResult, AuthResult,
-  AuthStatus, AuthUser, ExportBundle, InviteResult, RecoverResult, SetupResult,
+  AuthStatus, AuthUser, ExportBundle, InviteResult, OAuthAuthorizeInfo, OAuthGrant,
+  RecoverResult, SetupResult,
 } from './api.js';
+import type { OAuthConsentInput } from '../shared/schemas.js';
 import type {
   AnswerRow, AttemptStatus, CardDto, Choice, DeckRef, DeckSummary, GradeResult,
   OkResponse,
@@ -717,6 +719,13 @@ const mockTokens: AgentToken[] = [
     created_at: iso(5), last_used_at: iso(1), revoked_at: null,
   },
 ];
+const mockGrants: OAuthGrant[] = [
+  {
+    id: 1, client_id: 'msc_00000000000000000000000000000001', client_name: 'Demo connector',
+    mode: 'write', scope: 'ministudy.read ministudy.write offline_access',
+    created_at: iso(2), last_used_at: iso(1),
+  },
+];
 
 const api: Api = {
   auth: {
@@ -808,6 +817,48 @@ const api: Api = {
     if (!token) fail('token not found');
     token.revoked_at = new Date().toISOString();
     return Promise.resolve({ ok: true });
+  },
+  oauth: {
+    authorizeInfo(input: Record<string, string | undefined>): Promise<OAuthAuthorizeInfo> {
+      requireUnlocked();
+      const scope = input.scope || 'ministudy.read ministudy.write offline_access';
+      const mode = scope.includes('ministudy.write') ? 'write' : 'read';
+      return Promise.resolve({
+        username: DEMO_USER.username,
+        client_id: input.client_id || 'msc_00000000000000000000000000000001',
+        client_name: 'Demo connector',
+        redirect_uri: input.redirect_uri || 'https://example.com/callback',
+        redirect_host: 'example.com',
+        loopback_only: false,
+        response_type: 'code',
+        code_challenge: input.code_challenge || 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
+        code_challenge_method: 'S256',
+        requested_scope: scope,
+        effective_scope: scope,
+        mode,
+        can_read: scope.includes('ministudy.read'),
+        can_write: scope.includes('ministudy.write'),
+        resource: location.origin,
+        state: input.state,
+        iss: location.origin,
+      });
+    },
+    consent(input: OAuthConsentInput): Promise<{ ok: true; redirect: string }> {
+      requireUnlocked();
+      void input;
+      return Promise.resolve({ ok: true, redirect: '#/' });
+    },
+    grants(): Promise<{ grants: OAuthGrant[] }> {
+      requireUnlocked();
+      return Promise.resolve({ grants: clone(mockGrants) });
+    },
+    revokeGrant(id: number): Promise<OkResponse> {
+      requireUnlocked();
+      const idx = mockGrants.findIndex((g) => g.id === id);
+      if (idx < 0) fail('grant not found');
+      mockGrants.splice(idx, 1);
+      return Promise.resolve({ ok: true });
+    },
   },
   exportBundle(): Promise<ExportBundle> {
     requireUnlocked();
@@ -1347,12 +1398,18 @@ const api: Api = {
 // auth methods and the SSE stub stay reachable from the gate.
 const guarded = { ...api } as Api;
 for (const key of Object.keys(api) as Array<keyof Api>) {
-  if (key === 'auth' || key === 'subscribe') continue;
+  if (key === 'auth' || key === 'subscribe' || key === 'oauth') continue;
   const method = api[key] as (...args: unknown[]) => unknown;
   (guarded as unknown as Record<string, unknown>)[key] = (...args: unknown[]) => {
     requireUnlocked();
     return method.apply(api, args);
   };
 }
+guarded.oauth = {
+  authorizeInfo: (input) => { requireUnlocked(); return api.oauth.authorizeInfo(input); },
+  consent: (input) => { requireUnlocked(); return api.oauth.consent(input); },
+  grants: () => { requireUnlocked(); return api.oauth.grants(); },
+  revokeGrant: (id) => { requireUnlocked(); return api.oauth.revokeGrant(id); },
+};
 
 export default guarded;

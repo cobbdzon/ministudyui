@@ -12,6 +12,7 @@ import type {
 } from '../shared/types.js';
 
 import { pending } from './pending.js';
+import type { OAuthConsentInput } from '../shared/schemas.js';
 
 const useMock = new URLSearchParams(location.search).has('mock');
 export const rpc = hc<AppType>('/');
@@ -91,6 +92,20 @@ export interface AgentTokenResult {
   ok: true; token: string; token_id: string; label: string;
   mode: 'read' | 'write'; created_at: string;
 }
+export interface OAuthAuthorizeInfo {
+  username: string; client_id: string; client_name: string;
+  redirect_uri: string; redirect_host: string; loopback_only: boolean;
+  response_type: 'code'; code_challenge: string;
+  code_challenge_method: 'S256';
+  requested_scope: string; effective_scope: string;
+  mode: 'read' | 'write'; can_read: boolean; can_write: boolean;
+  resource: string; state?: string; iss: string;
+}
+export interface OAuthGrant {
+  id: number; client_id: string; client_name: string;
+  mode: 'read' | 'write'; scope: string;
+  created_at: string; last_used_at: string | null;
+}
 // Plaintext on purpose: the export endpoint deliberately returns a portable,
 // unencrypted bundle. Any decrypted study data is in JS memory only until download.
 export type ExportBundle = Record<string, unknown>;
@@ -126,6 +141,12 @@ export interface Api {
   agentTokens(): Promise<{ tokens: AgentToken[] }>;
   createAgentToken(label: string, readOnly: boolean): Promise<AgentTokenResult>;
   revokeAgentToken(id: string): Promise<OkResponse>;
+  oauth: {
+    authorizeInfo(input: Record<string, string | undefined>): Promise<OAuthAuthorizeInfo>;
+    consent(input: OAuthConsentInput): Promise<{ ok: true; redirect: string }>;
+    grants(): Promise<{ grants: OAuthGrant[] }>;
+    revokeGrant(id: number): Promise<OkResponse>;
+  };
   exportBundle(): Promise<ExportBundle>;
   decks(): Promise<{ decks: DeckSummary[] }>;
   createDeck(input: DeckCreateInput): Promise<{ ok: true; deck: { id: number; name: string; description: string } }>;
@@ -199,6 +220,16 @@ const real: Api = {
     json: { label, read_only: readOnly },
   }), 'Creating token…'),
   revokeAgentToken: (id) => unwrap(rpc.api['agent-tokens'][':id'].$delete({ param: { id } }), 'Revoking token…'),
+  oauth: {
+    authorizeInfo(input) {
+      const query: Record<string, string> = {};
+      for (const [k, v] of Object.entries(input)) if (v !== undefined) query[k] = v;
+      return unwrap(rpc.api.oauth['authorize-info'].$get({ query }), 'Loading authorization…') as unknown as Promise<OAuthAuthorizeInfo>;
+    },
+    consent: (input) => unwrap(rpc.api.oauth.consent.$post({ json: input }), 'Authorizing…') as unknown as Promise<{ ok: true; redirect: string }>,
+    grants: () => unwrap(rpc.api.oauth.grants.$get(), 'Loading connected apps…') as unknown as Promise<{ grants: OAuthGrant[] }>,
+    revokeGrant: (id) => unwrap(rpc.api.oauth.grants[':id'].$delete({ param: { id: String(id) } }), 'Revoking access…') as unknown as Promise<OkResponse>,
+  },
   exportBundle: () => unwrap(rpc.api.export.$get(), 'Preparing export…'),
 
   decks: () => unwrap(rpc.api.decks.$get(), 'Loading decks…'),
