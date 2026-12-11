@@ -1392,6 +1392,7 @@ async function route(): Promise<void> {
     }
     cleanup = null;
     document.body.classList.remove('focus-mode');
+    document.body.classList.add('consent-mode');
     closeMoreSheet();
     renderedView = null;
     setActiveNav('home');
@@ -1414,6 +1415,7 @@ async function route(): Promise<void> {
   cleanup = null;
 
   document.body.classList.remove('focus-mode');
+  document.body.classList.remove('consent-mode');
   closeMoreSheet();
   renderedView = viewId;
   setActiveNav(viewId);
@@ -1440,6 +1442,7 @@ async function route(): Promise<void> {
   } catch (err) {
     console.error(err);
     document.body.classList.remove('focus-mode');
+    document.body.classList.remove('consent-mode');
     main.innerHTML = errorState(errorMessage(err));
     document.getElementById('retry')?.addEventListener('click', () => { void route(); });
   }
@@ -1503,6 +1506,7 @@ function clearSessionState(): void {
   ctx.viewId = 'home';
   closeMoreSheet();
   document.body.classList.remove('focus-mode');
+  document.body.classList.remove('consent-mode');
   document.getElementById('main')?.replaceChildren();
   stopLive();
 }

@@ -4,27 +4,41 @@ import type { OAuthAuthorizeInfo } from '../api.js';
 import { escapeHtml } from '../math.js';
 import { icon } from '../icons.js';
 
+function frame(card: string): string {
+  return `<div class="consent">${card}</div>`;
+}
+
 export function consentCard(info: OAuthAuthorizeInfo): string {
   const scopes = (info.effective_scope || '').split(/\s+/).filter(Boolean);
   const readChecked = info.mode === 'read' ? ' checked' : '';
   const writeChecked = info.mode === 'write' ? ' checked' : '';
   const allowLabel = info.mode === 'write' ? 'Allow write access' : 'Allow read-only access';
-  return `<div class="consent__card">
+  const initial = escapeHtml(info.username.trim().charAt(0).toUpperCase() || '?');
+  return frame(`<section class="consent__card" aria-labelledby="consent-title">
     <div class="consent__icon">${icon('shield')}</div>
-    <h1 class="consent__title">Connect ${escapeHtml(info.client_name)}</h1>
+    <h1 class="consent__title" id="consent-title">Connect ${escapeHtml(info.client_name)}</h1>
+    <p class="consent__lead">This app asked for access to your ministudyui account.${scopes.includes('offline_access') ? ' It can stay connected without asking again.' : ''}</p>
     <p class="consent__sent">You'll be sent to <strong>${escapeHtml(info.redirect_host)}</strong></p>
     ${info.loopback_only ? '<p class="consent__warn">This app will return to a program on this device (loopback address).</p>' : ''}
-    <p class="consent__meta">Signed in as ${escapeHtml(info.username)}</p>
-    <p class="consent__note">This app asked for access to your ministudyui account.${scopes.includes('offline_access') ? ' It can stay connected without asking again.' : ''}</p>
+    <p class="consent__account">
+      <span class="consent__avatar" aria-hidden="true">${initial}</span>
+      <span>Signed in as <strong>${escapeHtml(info.username)}</strong></span>
+    </p>
     <fieldset class="consent__scopes">
       <legend>Access level</legend>
-      <label class="check-row">
+      <label class="check-row consent__option">
         <input type="radio" name="consent-mode" value="read"${readChecked}${info.can_read ? '' : ' disabled'}>
-        <span>Read-only — can look at decks, cards and quizzes, but not change them</span>
+        <span class="consent__option-text">
+          <strong>Read-only</strong>
+          <span>Can look at decks, cards and quizzes, but not change them</span>
+        </span>
       </label>
-      <label class="check-row">
+      <label class="check-row consent__option">
         <input type="radio" name="consent-mode" value="write"${writeChecked}${info.can_write ? '' : ' disabled'}>
-        <span>Write — can also create, edit and delete decks, cards and quizzes as you</span>
+        <span class="consent__option-text">
+          <strong>Write</strong>
+          <span>Can also create, edit and delete decks, cards and quizzes as you</span>
+        </span>
       </label>
     </fieldset>
     <p class="gate__error" role="alert" id="consent-error"></p>
@@ -32,17 +46,23 @@ export function consentCard(info: OAuthAuthorizeInfo): string {
       <button class="btn btn--tonal" type="button" id="consent-deny">Deny</button>
       <button class="btn btn--filled" type="button" id="consent-allow">${escapeHtml(allowLabel)}</button>
     </div>
-  </div>`;
+  </section>`);
 }
 
 export async function mountAuthorize(main: HTMLElement, params: URLSearchParams): Promise<void> {
   const { api, errorMessage } = await import('../api.js');
-  main.innerHTML = '<div class="consent__card" aria-busy="true"><p>Loading authorization…</p></div>';
+  main.innerHTML = frame(`<section class="consent__card" aria-busy="true">
+    <div class="consent__loading"><span class="spinner" aria-hidden="true"></span><p>Loading authorization…</p></div>
+  </section>`);
   let info: OAuthAuthorizeInfo;
   try {
     info = await api.oauth.authorizeInfo(Object.fromEntries(params));
   } catch (err) {
-    main.innerHTML = `<div class="consent__card"><h1 class="consent__title">Invalid authorization request</h1><p class="gate__error" role="alert">${escapeHtml(errorMessage(err, 'Something went wrong'))}</p></div>`;
+    main.innerHTML = frame(`<section class="consent__card">
+      <div class="consent__icon consent__icon--error">${icon('cancel')}</div>
+      <h1 class="consent__title">Invalid authorization request</h1>
+      <p class="gate__error" role="alert">${escapeHtml(errorMessage(err, 'Something went wrong'))}</p>
+    </section>`);
     return;
   }
   main.innerHTML = consentCard(info);

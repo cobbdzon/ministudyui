@@ -349,6 +349,22 @@ body.focus-mode .screen {
   padding: 0;
 }
 
+/* Consent: the OAuth authorize screen is a standalone page, like the gate.
+   The app rail and bottom nav stay hidden while it is showing. */
+body.consent-mode .rail,
+body.consent-mode .bottom-nav {
+  display: none;
+}
+
+body.consent-mode #app {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+body.consent-mode .screen {
+  max-width: none;
+  padding: 0;
+}
+
 @media (max-width: 899px) {
   #app {
     grid-template-columns: minmax(0, 1fr);
@@ -425,7 +441,8 @@ body.focus-mode .screen {
     font: var(--md-sys-typescale-display-medium);
   }
 
-  body.focus-mode .screen {
+  body.focus-mode .screen,
+  body.consent-mode .screen {
     padding: 0;
   }
 }

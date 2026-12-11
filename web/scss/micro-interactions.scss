@@ -291,7 +291,8 @@ button.list__row:active {
   }
 }
 
-.gate__card {
+.gate__card,
+.consent__card {
   animation: mi-gate-in var(--mi-m) var(--mi-out) both;
 }
 
@@ -450,6 +451,7 @@ button.list__row:active {
   .sheet[open],
   .sheet[open].is-closing,
   .gate__card,
+  .consent__card,
   .gate.is-closing .gate__card {
     animation-delay: 0ms !important;
   }
