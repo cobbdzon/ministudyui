@@ -6,7 +6,6 @@ export type ShellTheme = 'light' | 'dark';
 export type ShellMenuGroup = 'account' | 'session' | 'app';
 export type ShellMenuAction =
   | 'passphrase'
-  | 'agent'
   | 'export'
   | 'admin'
   | 'lock'
@@ -28,7 +27,6 @@ export function shellMenu(theme: ShellTheme): ShellMenuItem[] {
   const next: ShellTheme = theme === 'dark' ? 'light' : 'dark';
   return [
     { id: 'passphrase', icon: 'key', label: 'Change passphrase', handler: 'passphrase', group: 'account' },
-    { id: 'agent', icon: 'auto_awesome', label: 'Agent access', handler: 'agent', group: 'account' },
     { id: 'export', icon: 'download', label: 'Export data', handler: 'export', group: 'account' },
     { id: 'admin', icon: 'shield', label: 'Admin panel', handler: 'admin', group: 'account', adminOnly: true },
     { id: 'lock', icon: 'lock', label: 'Lock', handler: 'lock', group: 'session' },

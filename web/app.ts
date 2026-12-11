@@ -1,6 +1,6 @@
 import { api, errorMessage } from './api.js';
 import { pending } from './pending.js';
-import type { AdminUser, AgentToken, AuthStatus, AuthUser, OAuthGrant } from './api.js';
+import type { AdminUser, AuthStatus, AuthUser } from './api.js';
 import { icon } from './icons.js';
 import { escapeHtml } from './math.js';
 import {
@@ -21,6 +21,7 @@ import * as grading from './views/grading.js';
 import * as stats from './views/stats.js';
 import * as importView from './views/import.js';
 import * as authorizeView from './views/authorize.js';
+import * as agentView from './views/agent.js';
 
 const appEl = document.getElementById('app');
 if (!appEl) throw new Error('#app not found');
@@ -32,10 +33,11 @@ const NAV: NavItem[] = [
   { id: 'quizzes', label: 'Quizzes', icon: 'quiz', href: '#/quizzes' },
   { id: 'grading', label: 'Grading', icon: 'grading', href: '#/grading' },
   { id: 'stats', label: 'Stats', icon: 'monitoring', href: '#/stats' },
+  { id: 'agent', label: 'Agent', icon: 'auto_awesome', href: '#/agent' },
 ];
 
 const VIEWS: Record<RoutedViewId, ViewModule> = {
-  home, review, deck, quizzes, shared: sharedView, quiz, attempt, grading, stats,
+  home, review, deck, quizzes, shared: sharedView, quiz, attempt, grading, stats, agent: agentView,
 };
 const ROUTED_IDS = new Set<string>(Object.keys(VIEWS));
 function isRoutedViewId(value: string): value is RoutedViewId {
@@ -152,7 +154,6 @@ function runShellAction(action: ShellMenuAction): void {
   if (action === 'import') importView.openImport(ctx);
   if (action === 'shortcuts') openShortcuts();
   if (action === 'passphrase') openPassphraseDialog();
-  if (action === 'agent') void openAgentDialog();
   if (action === 'export') void openExportDialog();
   if (action === 'admin') void openAdminDialog();
   if (action === 'lock') void lockNow();
@@ -243,6 +244,7 @@ function openMoreSheet(): void {
 
 let authUser: AuthUser | null = null;
 let unlocked = false;
+let currentAuthStatus: AuthStatus | null = null;
 
 function accountMenuItem(item: ShellMenuItem): string {
   return `<button class="account-menu__item" type="button" role="menuitem" data-shell-action="${item.id}">
@@ -406,6 +408,7 @@ async function lockNow(): Promise<void> {
   pending.reset();
   unlocked = false;
   authUser = null;
+  if (currentAuthStatus) currentAuthStatus = { ...currentAuthStatus, status: 'locked', user: null };
   stopLive();
   clearSessionState();
   closeOpenDialogs();
@@ -880,6 +883,11 @@ function renderGate(screen: GateScreen): void {
 
 function unlock(user: AuthUser): void {
   authUser = { ...user };
+  currentAuthStatus = {
+    ...(currentAuthStatus ?? { status: 'locked' as const, user: null }),
+    status: 'unlocked',
+    user,
+  };
   unlocked = true;
   pendingRecoveryKey = null;
   pendingUser = null;
@@ -943,180 +951,6 @@ function openPassphraseDialog(): void {
           fail(errorMessage(err, copy.errors.generic), 'current_passphrase');
         } finally {
           busy(button, false);
-        }
-      });
-    },
-  });
-}
-
-function agentConfig(token: string): string {
-  return JSON.stringify({
-    mcp: {
-      servers: {
-        ministudyui: {
-          type: 'remote',
-          url: `${location.origin}/mcp`,
-          oauth: false,
-          headers: { Authorization: `Bearer ${token}` },
-        },
-      },
-    },
-  }, null, 2);
-}
-
-function tokenRow(token: AgentToken): string {
-  const revoked = !!token.revoked_at;
-  return `<div class="auth-row${revoked ? ' auth-row--muted' : ''}">
-    <div class="auth-row__main">
-      <div class="auth-row__title">${escapeHtml(token.label)}
-        <span class="chip chip--${token.mode === 'read' ? 'tonal' : 'primary'}">${token.mode === 'read' ? 'Read-only' : 'Write'}</span>
-        ${revoked ? '<span class="chip chip--error">Revoked</span>' : ''}
-      </div>
-      <div class="auth-row__meta">Created ${escapeHtml(relTime(token.created_at))}${
-        token.last_used_at ? ` · Last used ${escapeHtml(relTime(token.last_used_at))}` : ' · Never used'
-      }</div>
-    </div>
-    ${revoked ? '' : `<button class="btn btn--text btn--sm" type="button" data-revoke="${escapeHtml(token.token_id)}">Revoke</button>`}
-  </div>`;
-}
-
-function oauthGrantRow(grant: OAuthGrant): string {
-  return `<div class="auth-row">
-    <div class="auth-row__main">
-      <div class="auth-row__title">${escapeHtml(grant.client_name)}
-        <span class="chip chip--${grant.mode === 'read' ? 'tonal' : 'primary'}">${grant.mode === 'read' ? 'Read-only' : 'Write'}</span>
-      </div>
-      <div class="auth-row__meta">Created ${escapeHtml(relTime(grant.created_at))}${
-        grant.last_used_at ? ` · Last used ${escapeHtml(relTime(grant.last_used_at))}` : ' · Never used'
-      }</div>
-    </div>
-    <button class="btn btn--text btn--sm" type="button" data-revoke-grant="${grant.id}">Revoke</button>
-  </div>`;
-}
-
-async function openAgentDialog(): Promise<void> {
-  void dialog({
-    title: 'Agent access',
-    wide: true,
-    body: `
-      ${section('Create a token', `
-        <p class="auth-note">A token lets an AI agent reach this account through the MCP endpoint. The token is shown only once.</p>
-        <div class="auth-form">
-          ${inputField('agent-label', 'label', 'Label', 'text', 'off', { required: true })}
-          <label class="check-row" for="agent-readonly">
-            <input type="checkbox" id="agent-readonly">
-            <span>Read-only (agents can look but not change data)</span>
-          </label>
-          <div class="auth-form__actions">
-            <button class="btn btn--tonal" type="button" data-action="create">${icon('add')} Create token</button>
-          </div>
-        </div>
-        <div id="agent-new"></div>`)}
-      <div class="auth-divider"></div>
-      <div class="auth-section__head">
-        <h3 class="auth-section__title">Your tokens</h3>
-        <button class="btn btn--sm" type="button" data-action="refresh">Refresh</button>
-      </div>
-      <div class="auth-list" id="agent-list" aria-live="polite"></div>
-      <div class="auth-divider"></div>
-      <div class="auth-section__head">
-        <h3 class="auth-section__title">Connected apps</h3>
-        <button class="btn btn--sm" type="button" data-action="refresh-grants">Refresh</button>
-      </div>
-      <div class="auth-list" id="grant-list" aria-live="polite"></div>`,
-    actions: [{ label: 'Close', value: 'close', variant: 'btn--tonal' }],
-    async onMount(root) {
-      const fail = wireDialogError(root);
-      const list = root.querySelector<HTMLElement>('#agent-list')!;
-      const render = async () => {
-        try {
-          const { tokens } = await api.agentTokens();
-          list.innerHTML = tokens.length
-            ? tokens.map(tokenRow).join('')
-            : '<p class="auth-note">No tokens yet.</p>';
-        } catch (err) {
-          list.innerHTML = `<p class="auth-note">${escapeHtml(errorMessage(err, copy.errors.generic))}</p>`;
-        }
-      };
-      await render();
-
-      const grantList = root.querySelector<HTMLElement>('#grant-list')!;
-      const renderGrants = async () => {
-        try {
-          const { grants } = await api.oauth.grants();
-          grantList.innerHTML = grants.length
-            ? grants.map(oauthGrantRow).join('')
-            : '<p class="auth-note">No connected apps.</p>';
-        } catch (err) {
-          grantList.innerHTML = `<p class="auth-note">${escapeHtml(errorMessage(err, copy.errors.generic))}</p>`;
-        }
-      };
-      await renderGrants();
-      root.querySelector('[data-action="refresh-grants"]')?.addEventListener('click', () => { void renderGrants(); });
-      grantList.addEventListener('click', async (e) => {
-        const target = e.target instanceof Element ? e.target : null;
-        const revokeBtn = target?.closest<HTMLElement>('[data-revoke-grant]');
-        if (!revokeBtn?.dataset.revokeGrant) return;
-        const id = Number(revokeBtn.dataset.revokeGrant);
-        const ok = await confirmDanger({
-          title: 'Revoke access?',
-          body: 'The app will lose access immediately.',
-          confirmLabel: 'Revoke access',
-        });
-        if (!ok) return;
-        try {
-          await api.oauth.revokeGrant(id);
-          toast('Access revoked', { icon: 'check_circle' });
-          await renderGrants();
-        } catch (err) {
-          toast(errorMessage(err, copy.errors.generic), { type: 'error' });
-        }
-      });
-
-      root.querySelector('[data-action="refresh"]')?.addEventListener('click', () => { void render(); });
-      root.querySelector('[data-action="create"]')?.addEventListener('click', async (e) => {
-        const button = e.currentTarget as HTMLButtonElement;
-        const label = root.querySelector<HTMLInputElement>('#agent-label')!.value.trim();
-        if (!label) { fail('Give the token a label.', 'label'); return; }
-        const readOnly = root.querySelector<HTMLInputElement>('#agent-readonly')!.checked;
-        busy(button, true);
-        try {
-          const created = await api.createAgentToken(label, readOnly);
-          const newArea = root.querySelector<HTMLElement>('#agent-new')!;
-          newArea.innerHTML = `
-            <div class="auth-secret auth-secret--token">
-              <p class="auth-note">Copy this token now — it will not be shown again.</p>
-              <code class="auth-secret__value" id="agent-token-value">${escapeHtml(created.token)}</code>
-              ${copyButton('Copy token', 'agent-token-value')}
-              <p class="auth-note">OpenCode v2 config</p>
-              <pre class="auth-code" id="agent-config">${escapeHtml(agentConfig(created.token))}</pre>
-              ${copyButton('Copy OpenCode config', 'agent-config')}
-            </div>`;
-          toast('Token created', { icon: 'check_circle' });
-          await render();
-        } catch (err) {
-          fail(errorMessage(err, copy.errors.generic), 'label');
-        } finally {
-          busy(button, false);
-        }
-      });
-      list.addEventListener('click', async (e) => {
-        const target = e.target instanceof Element ? e.target : null;
-        const revoke = target?.closest<HTMLElement>('[data-revoke]');
-        if (!revoke?.dataset.revoke) return;
-        const id = revoke.dataset.revoke;
-        const ok = await confirmDanger({
-          title: 'Revoke this token?',
-          body: 'An agent using it will lose access immediately.',
-          confirmLabel: 'Revoke token',
-        });
-        if (!ok) return;
-        try {
-          await api.revokeAgentToken(id);
-          toast('Token revoked', { icon: 'check_circle' });
-          await render();
-        } catch (err) {
-          toast(errorMessage(err, copy.errors.generic), { type: 'error' });
         }
       });
     },
@@ -1364,6 +1198,7 @@ const ctx: AppContext = {
   },
   params: [],
   viewId: 'home',
+  authStatus: null,
 };
 
 async function route(): Promise<void> {
@@ -1418,7 +1253,7 @@ async function route(): Promise<void> {
   lastHash = location.hash;
 
   try {
-    const unmount = await view.mount(main, { ...ctx, params, viewId });
+    const unmount = await view.mount(main, { ...ctx, params, viewId, authStatus: currentAuthStatus });
     cleanup = typeof unmount === 'function' ? unmount : null;
     // Review and quiz report their own current card/question; every other
     // screen means there is nothing in focus for an MCP tool to look at.
@@ -1505,6 +1340,7 @@ window.addEventListener('auth:locked', () => {
   }
   unlocked = false;
   authUser = null;
+  if (currentAuthStatus) currentAuthStatus = { ...currentAuthStatus, status: 'locked', user: null };
   pendingRecoveryKey = null;
   pendingUser = null;
   stopLive();
@@ -1527,6 +1363,7 @@ function initialGateScreen(status: AuthStatus['status']): GateScreen {
 async function bootstrap(): Promise<void> {
   try {
     const status = await api.auth.status();
+    currentAuthStatus = status;
     if (status.status === 'unlocked' && status.user) {
       unlock(status.user);
       return;

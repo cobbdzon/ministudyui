@@ -6,13 +6,14 @@ describe('shared shell menu', () => {
   test('defines every account action and filters admin-only rows', () => {
     const items = shellMenu('light');
     const accountIds = items.filter((item) => item.group !== 'app').map((item) => item.id);
-    expect(accountIds).toEqual(['passphrase', 'agent', 'export', 'admin', 'lock']);
+    expect(accountIds).toEqual(['passphrase', 'export', 'admin', 'lock']);
+    expect(accountIds).not.toContain('agent');
     expect(items.find((item) => item.id === 'admin')?.adminOnly).toBe(true);
 
     const member = visibleShellMenu(items, false);
     expect(member.map((item) => item.id)).not.toContain('admin');
     expect(member.filter((item) => item.group !== 'app').map((item) => item.id))
-      .toEqual(['passphrase', 'agent', 'export', 'lock']);
+      .toEqual(['passphrase', 'export', 'lock']);
 
     const admin = visibleShellMenu(items, true);
     expect(admin.map((item) => item.id)).toContain('admin');
