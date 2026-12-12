@@ -83,7 +83,7 @@ sequenceDiagram
 ```sh
 bun install
 bun run seed              # create DATA_DIR + auth.db and shared.db schemas, NO users (server boot ensures these too)
-bun run seed:demo         # create 'demo' user (DEMO_PASSPHRASE, insecure default) + sample data (seed:demo makes NO shared.db; server boot creates it)
+bun run seed:demo         # create 'demo' user (requires DEMO_PASSPHRASE) + sample data (seed:demo makes NO shared.db; server boot creates it)
 bun run start             # build brand assets (og-image.png only — NOT CSS; build SCSS first on a fresh clone) + start HTTP server (default 127.0.0.1:3000)
 bun run dev               # build assets, watch server + watch-rebuild SCSS
 bun run user <cmd>        # local admin CLI (see below)
@@ -139,6 +139,8 @@ docker compose exec ministudy bun run backup   # scripts/ + package.json ship in
 - `.env`/`.env.*` are excluded from the build context via `.dockerignore` (except
   `.env.example`) — secrets are never baked into image layers. On first boot the server
   creates `auth.db`/`shared.db` under `/data` and the Setup screen creates the first admin.
+  The runtime image also excludes `scripts/seed-demo.ts` (see `.dockerignore`), so
+  `bun run seed:demo` fails there by design.
 
 ## Environment (real env vars)
 
@@ -167,7 +169,7 @@ documents the production-shaped subset intended for Docker; it omits `DATA_DIR` 
 | `MAX_SHARED_QUIZZES_PER_USER` | `100` | Published snapshots per user. |
 | `BACKUP_KEEP` | `14` | Number of timestamped backup directories to retain. |
 | `MAX_OPEN_USER_DBS` | `32` | LRU cap for open per-user DB handles. |
-| `DEMO_PASSPHRASE` | `insecure-demo-passphrase` | Used only by `seed:demo`. |
+| `DEMO_PASSPHRASE` | unset | **Required** by `seed:demo`; never defaulted. |
 | `MINISTUDY_PASSPHRASE` | unset | Non-interactive CLI helper (`user`, `migrate-legacy` passphrase prompts). |
 | `MINISTUDY_AGENT_TOKEN` | unset | **Client-side only** — referenced by the repo's `opencode.json` MCP header (`{env:...}`). The server never reads it; MCP clients prove possession with the bearer token itself. |
 | `OAUTH_ENABLED` | unset (on) | Set to `0` to disable OAuth discovery/registration/authorize/token/revoke (handler-level 404) and return plain `Bearer` from `/mcp`; `msk_` agent tokens keep working. An invalid `PUBLIC_ORIGIN` (must be a valid https origin) also fails OAuth closed with a boot warning. |

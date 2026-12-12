@@ -9,12 +9,17 @@ import * as auth from '../src/boxes/auth/index.js';
 import * as userdb from '../src/boxes/userdb/index.js';
 import { dataDir, ensureDataDir, userDbPath } from '../src/boxes/paths.js';
 
-// Demo user with its own per-user DB. The default passphrase is INSECURE and
-// only for local demos; set DEMO_PASSPHRASE to override it.
+// Demo user with its own per-user DB. There is deliberately no default
+// passphrase: whoever runs seed:demo chooses it, and without one the script
+// refuses to create an account at all.
+const passphrase = process.env.DEMO_PASSPHRASE;
+if (!passphrase) {
+  console.error('DEMO_PASSPHRASE must be set to run seed:demo (there is no default).');
+  process.exit(1);
+}
 ensureDataDir();
 auth.open();
 auth.migrate();
-const passphrase = process.env.DEMO_PASSPHRASE || 'insecure-demo-passphrase';
 const cost = { kdfCost: { N: 16, r: 8, p: 1 } };
 let demo = auth.listUsers().find((u) => u.username === 'demo');
 if (!demo) demo = (await auth.createUser({ username: 'demo', passphrase, admin: !auth.hasUsers(), ...cost })).user;

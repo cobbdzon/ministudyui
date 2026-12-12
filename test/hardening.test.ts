@@ -75,4 +75,12 @@ describe('review hardening', () => {
     expect(src).toMatch(/vault\.constantTimeEqual\(Buffer\.from\(hash, 'hex'\), stored\)/);
     expect(src).toMatch(/vault\.constantTimeEqual\(\s*Buffer\.from\(rid, 'hex'\)/);
   });
+
+  test('the demo seed is not shipped and refuses to run without a passphrase', () => {
+    expect(readFileSync('.dockerignore', 'utf8')).toMatch(/^scripts\/seed-demo\.ts$/m);
+    const src = readFileSync('scripts/seed-demo.ts', 'utf8');
+    expect(src).not.toMatch(/insecure-demo-passphrase/);
+    expect(src).toMatch(/if \(!passphrase\)/);
+    expect(src).toMatch(/process\.exit\(1\)/);
+  });
 });

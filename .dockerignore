@@ -35,3 +35,6 @@ AGENTS.md
 README.md
 MULTIUSER-ENCRYPTION-CONTEXT.md
 opencode.json
+
+# The demo seed can create a known-credential account; never ship it
+scripts/seed-demo.ts
