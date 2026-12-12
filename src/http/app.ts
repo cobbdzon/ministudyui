@@ -199,6 +199,9 @@ const routes = app
   .post('/api/auth/recover', v('json', S.RecoverSchema), async (c) => {
     const b = c.req.valid('json');
     const result = await auth.recoverWithKey(b.recovery_key, b.passphrase);
+    // Recovering is the remedy for a compromised account: every session opened
+    // before it must die, and the new passphrase must be used to get back in.
+    session.destroyAllForUser(result.userId);
     return c.json({ ok: true as const, user: { username: result.username } });
   })
   .post('/api/auth/register', v('json', S.RegisterSchema), async (c) => {
@@ -211,6 +214,13 @@ const routes = app
     if (!s) throw new AppError('UNAUTHENTICATED', 'Authentication required');
     const b = c.req.valid('json');
     await auth.changePassphrase(s.userId, b.current_passphrase, b.new_passphrase);
+    // Old credentials must not outlive the rotation — including a stolen copy of
+    // this very cookie: copy the keys, drop every session, then mint a new one
+    // with a fresh id for the caller.
+    const keys = { enc: Uint8Array.from(s.keys.enc), idx: Uint8Array.from(s.keys.idx) };
+    const { userId, username, isAdmin } = s;
+    session.destroyAllForUser(userId);
+    setSessionCookie(c, openSessionFor(userId, username, isAdmin, keys));
     return c.json({ ok: true as const });
   })
 

@@ -375,6 +375,40 @@ describe('account lifecycle over HTTP', () => {
     });
     expect(fresh.res.status).toBe(200);
   }, 30000);
+
+  it('change-passphrase ends other sessions and rolls the caller session', async () => {
+    const { user, passphrase } = await makeUser(`rotate${rand()}`);
+    const caller = session.create({
+      userId: user.id, username: user.username, isAdmin: false, keys: scope.devKeys(), db,
+    });
+    const stolen = session.create({
+      userId: user.id, username: user.username, isAdmin: false, keys: scope.devKeys(), db,
+    });
+    const changed = await call('/api/auth/change-passphrase', {
+      method: 'POST',
+      body: { current_passphrase: passphrase, new_passphrase: `rotated passphrase ${rand()}` },
+      cookie: `ms_session=${caller}`,
+    });
+    expect(changed.res.status).toBe(200);
+    const cookie = (changed.res.headers.get('set-cookie') ?? '').split(';')[0] ?? '';
+    expect(cookie.startsWith('ms_session=')).toBe(true);
+    expect(session.get(caller, 720) === null).toBe(true);
+    expect(session.get(stolen, 720) === null).toBe(true);
+    const ok = await call('/api/decks', { cookie });
+    expect(ok.res.status).toBe(200);
+  }, 30000);
+
+  it('recovery reset destroys every existing session for the user', async () => {
+    const { user, recoveryKey } = await makeUser(`recovsess${rand()}`);
+    const stale = session.create({
+      userId: user.id, username: user.username, isAdmin: false, keys: scope.devKeys(), db,
+    });
+    const reset = await call('/api/auth/recover', {
+      method: 'POST', body: { recovery_key: recoveryKey, passphrase: `after recovery ${rand()}` }, cookie: null,
+    });
+    expect(reset.res.status).toBe(200);
+    expect(session.get(stale, 720) === null).toBe(true);
+  }, 30000);
 });
 
 describe('authorization gates', () => {
@@ -582,8 +616,13 @@ describe('secrets never reach logs', () => {
         });
         expect(recovered.res.status).toBe(200);
 
+        const again = await call('/api/auth/login', {
+          method: 'POST', body: { username: 'loguser', passphrase: newPass }, cookie: null,
+        });
+        expect(again.res.status).toBe(200);
+        const freshCookie = (again.res.headers.get('set-cookie') ?? '').split(';')[0] ?? '';
         const created = await call('/api/agent-tokens', {
-          method: 'POST', body: { label: canary }, cookie,
+          method: 'POST', body: { label: canary }, cookie: freshCookie,
         });
         expect(created.res.status).toBe(200);
         token = String(created.json.token ?? '');
