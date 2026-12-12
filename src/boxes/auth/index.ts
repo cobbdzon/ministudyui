@@ -221,9 +221,13 @@ export async function changePassphrase(
     const newSalt = vault.randomBytes(16);
     const newSpec = spec('passphrase', newSalt, userId, opts);
     newKek = await vault.deriveKek(newPassphrase, newSpec, opts?.kdfCost);
-    store.runOn(d,
-      "UPDATE key_wraps SET wrap=?, salt=?, N=?, r=?, p=?, updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE user_id=? AND kind='passphrase'",
-      [vault.wrapDek(dek, newKek, newSpec), Buffer.from(newSalt).toString('base64'), newSpec.N, newSpec.r, newSpec.p, userId]);
+    const wrapped = vault.wrapDek(dek, newKek, newSpec);
+    store.txOn(d, () => {
+      store.runOn(d,
+        "UPDATE key_wraps SET wrap=?, salt=?, N=?, r=?, p=?, updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE user_id=? AND kind='passphrase'",
+        [wrapped, Buffer.from(newSalt).toString('base64'), newSpec.N, newSpec.r, newSpec.p, userId]);
+      revokeDelegatedInTx(d, userId);
+    });
   } finally {
     vault.zero(oldKek); vault.zero(newKek); vault.zero(dek);
   }
@@ -231,7 +235,7 @@ export async function changePassphrase(
 
 export async function recoverWithKey(
   recoveryText: string, newPassphrase: string, opts?: AuthOptions,
-): Promise<{ username: string }> {
+): Promise<{ userId: number; username: string }> {
   checkPassphrase(newPassphrase);
   let recoveryKey: Uint8Array;
   try { recoveryKey = vault.parseRecoveryKey(recoveryText); }
@@ -259,10 +263,14 @@ export async function recoverWithKey(
     const salt = vault.randomBytes(16);
     const passSpec = spec('passphrase', salt, user.id, opts);
     newKek = await vault.deriveKek(newPassphrase, passSpec, opts?.kdfCost);
-    store.runOn(d,
-      "UPDATE key_wraps SET wrap=?, salt=?, N=?, r=?, p=?, updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE user_id=? AND kind='passphrase'",
-      [vault.wrapDek(dek, newKek, passSpec), Buffer.from(salt).toString('base64'), passSpec.N, passSpec.r, passSpec.p, user.id]);
-    return { username: user.username };
+    const wrapped = vault.wrapDek(dek, newKek, passSpec);
+    store.txOn(d, () => {
+      store.runOn(d,
+        "UPDATE key_wraps SET wrap=?, salt=?, N=?, r=?, p=?, updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE user_id=? AND kind='passphrase'",
+        [wrapped, Buffer.from(salt).toString('base64'), passSpec.N, passSpec.r, passSpec.p, user.id]);
+      revokeDelegatedInTx(d, user.id);
+    });
+    return { userId: user.id, username: user.username };
   } finally {
     vault.zero(recoveryKey); vault.zero(kek); vault.zero(newKek); vault.zero(dek);
   }
@@ -334,19 +342,24 @@ export function listUsers(): Array<Omit<UserRow, 'recovery_id'>> {
   return rows.map(({ recovery_id: _ignored, ...rest }) => rest);
 }
 
+// Rotating the passphrase must end every delegated credential, not just the old
+// passphrase: agent tokens, OAuth grants (a refresh token only survives while
+// its grant does) and unexchanged authorization codes.
+function revokeDelegatedInTx(d: Database, userId: number): void {
+  const now = new Date().toISOString();
+  store.runOn(d, 'UPDATE agent_tokens SET revoked_at=? WHERE user_id=? AND revoked_at IS NULL', [now, userId]);
+  const grants = store.allOn<{ id: number }>(d,
+    'SELECT id FROM oauth_grants WHERE user_id=? AND revoked_at IS NULL', [userId]);
+  for (const g of grants) revokeGrantFamily(d, g.id, now);
+  store.runOn(d, 'DELETE FROM oauth_codes WHERE user_id=? AND consumed_at IS NULL', [userId]);
+}
+
 export function setDisabled(userId: number, disabled: boolean): void {
   const d = db();
   const now = new Date().toISOString();
   store.txOn(d, () => {
     store.runOn(d, 'UPDATE users SET disabled_at=? WHERE id=?', [disabled ? now : null, userId]);
-    if (disabled) {
-      store.runOn(d, 'UPDATE agent_tokens SET revoked_at=? WHERE user_id=? AND revoked_at IS NULL', [now, userId]);
-      // OAuth tables exist after migrate() to v2 (all boot/CLI paths migrate).
-      store.runOn(d, 'UPDATE oauth_grants SET revoked_at=? WHERE user_id=? AND revoked_at IS NULL', [now, userId]);
-      store.runOn(d, `UPDATE oauth_access_tokens SET revoked_at=?
-         WHERE grant_id IN (SELECT id FROM oauth_grants WHERE user_id=?) AND revoked_at IS NULL`, [now, userId]);
-      store.runOn(d, 'DELETE FROM oauth_codes WHERE user_id=? AND consumed_at IS NULL', [userId]);
-    }
+    if (disabled) revokeDelegatedInTx(d, userId);
   });
 }
 

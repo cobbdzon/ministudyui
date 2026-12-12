@@ -104,9 +104,22 @@ describe('auth box', () => {
     const after = (await auth.login('dave', 'a brand new passphrase', undefined, COST)).keys;
     expect(Buffer.from(after.enc).toString('hex')).toBe(Buffer.from(before.enc).toString('hex'));
     expect(Buffer.from(after.idx).toString('hex')).toBe(Buffer.from(before.idx).toString('hex'));
-    expect(await auth.recoverWithKey(recoveryKey, 'recovered passphrase', COST)).toEqual({ username: 'dave' });
+    expect(await auth.recoverWithKey(recoveryKey, 'recovered passphrase', COST)).toMatchObject({ username: 'dave' });
     expect((await auth.login('dave', 'recovered passphrase', undefined, COST)).userId).toBe(user.id);
     await expect(auth.recoverWithKey('MSI-1-INVALID', 'another passphrase', COST)).rejects.toThrow(/Invalid credentials/);
+  });
+
+  test('passphrase change and recovery reset revoke delegated agent tokens', async () => {
+    const { user, recoveryKey } = await makeUser('gina');
+    const keys = (await auth.login('gina', 'correct horse battery staple', undefined, COST)).keys;
+    const first = auth.createAgentToken(user.id, 'laptop', 'write', keys);
+    await auth.changePassphrase(user.id, 'correct horse battery staple', 'rotated passphrase', COST);
+    expect(() => auth.unlockWithAgentToken(first.token)).toThrow(/Invalid token/);
+
+    const second = auth.createAgentToken(user.id, 'phone', 'read', keys);
+    expect(await auth.recoverWithKey(recoveryKey, 'recovered passphrase', COST))
+      .toMatchObject({ username: 'gina' });
+    expect(() => auth.unlockWithAgentToken(second.token)).toThrow(/Invalid token/);
   });
 
   test('invites are single-use, expiring, hash-only, and required for registration', async () => {

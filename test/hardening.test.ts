@@ -76,6 +76,14 @@ describe('review hardening', () => {
     expect(src).toMatch(/vault\.constantTimeEqual\(\s*Buffer\.from\(rid, 'hex'\)/);
   });
 
+  test('passphrase rotation revokes oauth grants and pending codes in one place', () => {
+    const src = readFileSync('src/boxes/auth/index.ts', 'utf8');
+    expect(src).toMatch(/function revokeDelegatedInTx/);
+    expect(src).toMatch(/UPDATE agent_tokens SET revoked_at=\? WHERE user_id=\? AND revoked_at IS NULL/);
+    expect(src).toMatch(/revokeGrantFamily\(d, g\.id, now\)/);
+    expect(src).toMatch(/DELETE FROM oauth_codes WHERE user_id=\? AND consumed_at IS NULL/);
+  });
+
   test('the demo seed is not shipped and refuses to run without a passphrase', () => {
     expect(readFileSync('.dockerignore', 'utf8')).toMatch(/^scripts\/seed-demo\.ts$/m);
     const src = readFileSync('scripts/seed-demo.ts', 'utf8');

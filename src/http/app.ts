@@ -199,7 +199,7 @@ const routes = app
   .post('/api/auth/recover', v('json', S.RecoverSchema), async (c) => {
     const b = c.req.valid('json');
     const result = await auth.recoverWithKey(b.recovery_key, b.passphrase);
-    return c.json({ ok: true as const, user: result });
+    return c.json({ ok: true as const, user: { username: result.username } });
   })
   .post('/api/auth/register', v('json', S.RegisterSchema), async (c) => {
     const b = c.req.valid('json');
