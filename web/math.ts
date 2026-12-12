@@ -34,7 +34,9 @@ const renderer = {
   },
   link({ href, title, text }: { href: string; title?: string | null; text: string }) {
     const t = title ? ` title="${escapeHtml(title)}"` : '';
-    return `<a href="${safeUrl(href)}"${t} target="_blank" rel="noopener noreferrer">${text}</a>`;
+    // The label is raw source text, not parsed inline tokens: render it as
+    // text so HTML written inside a link label cannot reach the DOM.
+    return `<a href="${safeUrl(href)}"${t} target="_blank" rel="noopener noreferrer">${escapeHtml(text)}</a>`;
   },
   image({ href, title, text }: { href: string; title?: string | null; text: string }) {
     const t = title ? ` title="${escapeHtml(title)}"` : '';

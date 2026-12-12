@@ -42,6 +42,14 @@ test('obfuscated javascript URLs are still blocked', () => {
   assert.match(markdownInline('[x](//evil.example)'), /href="#"/);
 });
 
+test('link labels are text, never markup', () => {
+  const html = markdownInline('[<img src=x onerror=alert(1)>](https://example.com)');
+  assert.match(html, /&lt;img src=x onerror=alert\(1\)&gt;/);
+  assert.doesNotMatch(html, /<img\b/);
+  // `onerror=` may remain as inert escaped text, but never as an attribute of a tag.
+  assert.doesNotMatch(html, /<[a-z][^>]*\son(?:error|load)\s*=/i);
+});
+
 test('blocks are separated without stray newlines from pre-wrap output', () => {
   assert.doesNotMatch(markdown('first\n\nsecond'), />\s*\n\s*</);
 });

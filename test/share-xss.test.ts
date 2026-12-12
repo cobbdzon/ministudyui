@@ -25,6 +25,9 @@ const PAYLOADS = [
   '$\\href{javascript:alert(1)}{click}$',
   '$\\includegraphics{javascript:alert(1)}$',
   'a</span><script>alert(1)</script><span>',
+  '[<img src=x onerror=alert(1)>](https://example.com)',
+  '[x <svg/onload=alert(1)>](https://example.com)',
+  '[a<span onmouseover=alert(1)>b</span>](https://example.com)',
 ];
 
 const EXECUTABLE = [
