@@ -54,7 +54,7 @@ beforeEach(() => {
   store.migrate();
   seed();
   COOKIE = `ms_session=${session.create({
-    userId: 1, username: 'tester', isAdmin: true, keys: scope.devKeys(), db,
+    userId: 1, username: 'tester', isAdmin: true, epoch: auth.passphraseEpoch(1)!, keys: scope.devKeys(), db,
   })}`;
 });
 

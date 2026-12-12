@@ -10,6 +10,7 @@ export interface Session {
   userId: number;
   username: string;
   isAdmin: boolean;
+  epoch: string;
   keys: UserKeys;
   db: Database;
   lastUsed: number;
@@ -18,7 +19,7 @@ export interface Session {
 const sessions = new Map<string, Session>();
 
 export function create(info: {
-  userId: number; username: string; isAdmin: boolean; keys: UserKeys; db: Database;
+  userId: number; username: string; isAdmin: boolean; epoch: string; keys: UserKeys; db: Database;
 }): string {
   const id = Buffer.from(vault.randomBytes(32)).toString('hex');
   sessions.set(id, { id, ...info, lastUsed: Date.now() });

@@ -218,7 +218,7 @@ describe('MCP over HTTP — authentication failures', () => {
     const tokenId = writeToken.slice('msk_'.length).split('.')[0]!;
 
     const sid = session.create({
-      userId: adminId, username: 'mcpadmin', isAdmin: true,
+      userId: adminId, username: 'mcpadmin', isAdmin: true, epoch: auth.passphraseEpoch(adminId)!,
       keys: copyKeys(adminKeys), db: userdb.open(adminId),
     });
     const cases: Array<{ name: string; token?: string; headers?: Record<string, string> }> = [
@@ -340,7 +340,7 @@ describe('MCP over HTTP — scope and isolation', () => {
 
       // The same user's normal web session reads the same per-user DB.
       sid = session.create({
-        userId: adminId, username: 'mcpadmin', isAdmin: true,
+        userId: adminId, username: 'mcpadmin', isAdmin: true, epoch: auth.passphraseEpoch(adminId)!,
         keys: copyKeys(adminKeys), db: userdb.open(adminId),
       });
       const res = await app.request('/api/decks', { headers: { host: HOST, cookie: `ms_session=${sid}` } });

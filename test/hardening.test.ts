@@ -14,7 +14,7 @@ describe('review hardening', () => {
   test('the SSE stream rechecks session validity while open', () => {
     const src = readFileSync('src/http/app.ts', 'utf8');
     expect(src).toMatch(/session\.get\(sid, config\.sessionTtlMinutes\)/);
-    expect(src).toMatch(/user\.disabled_at\) \{ closed = true/);
+    expect(src).toMatch(/user\.disabled_at \|\| s\.epoch !== fresh\) \{/);
   });
 
   test('invalid invite codes are rejected before any scrypt work', async () => {

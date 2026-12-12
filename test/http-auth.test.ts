@@ -164,7 +164,7 @@ beforeEach(() => {
   db = store.open(':memory:');
   store.migrate();
   COOKIE = `ms_session=${session.create({
-    userId: 1, username: 'tester', isAdmin: true, keys: scope.devKeys(), db,
+    userId: 1, username: 'tester', isAdmin: true, epoch: auth.passphraseEpoch(1)!, keys: scope.devKeys(), db,
   })}`;
 });
 
@@ -354,7 +354,7 @@ describe('account lifecycle over HTTP', () => {
   it('invalidates the previous passphrase after change-passphrase', async () => {
     const { user, passphrase } = await makeUser(`change${rand()}`);
     const sessId = session.create({
-      userId: user.id, username: user.username, isAdmin: false, keys: scope.devKeys(), db,
+      userId: user.id, username: user.username, isAdmin: false, epoch: auth.passphraseEpoch(user.id)!, keys: scope.devKeys(), db,
     });
     const newPass = `changed passphrase ${rand()}`;
     const changed = await call('/api/auth/change-passphrase', {
@@ -379,10 +379,10 @@ describe('account lifecycle over HTTP', () => {
   it('change-passphrase ends other sessions and rolls the caller session', async () => {
     const { user, passphrase } = await makeUser(`rotate${rand()}`);
     const caller = session.create({
-      userId: user.id, username: user.username, isAdmin: false, keys: scope.devKeys(), db,
+      userId: user.id, username: user.username, isAdmin: false, epoch: auth.passphraseEpoch(user.id)!, keys: scope.devKeys(), db,
     });
     const stolen = session.create({
-      userId: user.id, username: user.username, isAdmin: false, keys: scope.devKeys(), db,
+      userId: user.id, username: user.username, isAdmin: false, epoch: auth.passphraseEpoch(user.id)!, keys: scope.devKeys(), db,
     });
     const changed = await call('/api/auth/change-passphrase', {
       method: 'POST',
@@ -401,7 +401,7 @@ describe('account lifecycle over HTTP', () => {
   it('recovery reset destroys every existing session for the user', async () => {
     const { user, recoveryKey } = await makeUser(`recovsess${rand()}`);
     const stale = session.create({
-      userId: user.id, username: user.username, isAdmin: false, keys: scope.devKeys(), db,
+      userId: user.id, username: user.username, isAdmin: false, epoch: auth.passphraseEpoch(user.id)!, keys: scope.devKeys(), db,
     });
     const reset = await call('/api/auth/recover', {
       method: 'POST', body: { recovery_key: recoveryKey, passphrase: `after recovery ${rand()}` }, cookie: null,
@@ -415,7 +415,7 @@ describe('authorization gates', () => {
   it('denies a non-admin session on /api/admin/*', async () => {
     const { user } = await makeUser(`nonadmin${rand()}`);
     const sessId = session.create({
-      userId: user.id, username: user.username, isAdmin: false, keys: scope.devKeys(), db,
+      userId: user.id, username: user.username, isAdmin: false, epoch: auth.passphraseEpoch(user.id)!, keys: scope.devKeys(), db,
     });
     for (const path of ['/api/admin/users', '/api/admin/invites']) {
       const r = await call(path, { cookie: `ms_session=${sessId}` });
@@ -427,7 +427,7 @@ describe('authorization gates', () => {
   it('rejects a disabled user on the next protected request', async () => {
     const { user } = await makeUser(`disabled${rand()}`);
     const sessId = session.create({
-      userId: user.id, username: user.username, isAdmin: false, keys: scope.devKeys(), db,
+      userId: user.id, username: user.username, isAdmin: false, epoch: auth.passphraseEpoch(user.id)!, keys: scope.devKeys(), db,
     });
     const before = await call('/api/decks', { cookie: `ms_session=${sessId}` });
     expect(before.res.status).toBe(200);
@@ -555,8 +555,8 @@ describe('per-user changefeed isolation', () => {
     const dbA = db;
     const dbB = new Database(':memory:');
     store.migrateDb(dbB);
-    const idA = session.create({ userId: 1, username: 'tester', isAdmin: true, keys: scope.devKeys(), db: dbA });
-    const idB = session.create({ userId: 1, username: 'tester', isAdmin: true, keys: scope.devKeys(), db: dbB });
+    const idA = session.create({ userId: 1, username: 'tester', isAdmin: true, epoch: auth.passphraseEpoch(1)!, keys: scope.devKeys(), db: dbA });
+    const idB = session.create({ userId: 1, username: 'tester', isAdmin: true, epoch: auth.passphraseEpoch(1)!, keys: scope.devKeys(), db: dbB });
     const sA = session.get(idA, 720)!;
     const sB = session.get(idB, 720)!;
     const ctxA = { userId: sA.userId, db: sA.db, keys: sA.keys };
@@ -654,7 +654,7 @@ describe('HTTP write-path canaries', () => {
     userdb.closeAll();
     const fileDb = userdb.open(user.id);
     const sessId = session.create({
-      userId: user.id, username: user.username, isAdmin: false,
+      userId: user.id, username: user.username, isAdmin: false, epoch: auth.passphraseEpoch(user.id)!,
       keys: scope.devKeys(), db: fileDb,
     });
     const cookie = `ms_session=${sessId}`;

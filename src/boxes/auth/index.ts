@@ -32,7 +32,9 @@ export interface AgentTokenRow {
 }
 
 export interface AuthOptions { kdfCost?: vault.KdfCost }
-export interface Unlocked { userId: number; username: string; isAdmin: boolean; keys: vaultSubkeys }
+export interface Unlocked {
+  userId: number; username: string; isAdmin: boolean; keys: vaultSubkeys; epoch: string;
+}
 type vaultSubkeys = { enc: Uint8Array; idx: Uint8Array };
 
 export function open(path: string = authDbPath()): Database {
@@ -196,10 +198,17 @@ export async function login(
     if (!dek) { recordFailure(username, _ip); throw fail(); }
     resetThrottle(username, _ip);
     const keys = vault.deriveSubkeys(dek);
-    return { userId: row.id, username: row.username, isAdmin: !!row.is_admin, keys };
+    return { userId: row.id, username: row.username, isAdmin: !!row.is_admin, keys, epoch: wrap.salt };
   } finally {
     vault.zero(kek); vault.zero(dek); vault.zero(dummySalt);
   }
+}
+
+/** Salt of the current passphrase wrap; a new value on every rotation. */
+export function passphraseEpoch(userId: number): string | null {
+  const row = store.getOn<{ salt: string }>(db(),
+    "SELECT salt FROM key_wraps WHERE user_id=? AND kind='passphrase'", [userId]);
+  return row?.salt ?? null;
 }
 
 export async function changePassphrase(

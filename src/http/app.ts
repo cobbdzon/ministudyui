@@ -99,7 +99,7 @@ app.use('/api/*', async (c, next) => {
       return c.json({ code: 'VALIDATION', message: 'request body too large' }, 413);
     }
   }
-  const s = session.get(getCookie(c, COOKIE), config.sessionTtlMinutes);
+  const s = currentSession(c);
   if (!s) return c.json({ code: 'UNAUTHENTICATED', message: 'Authentication required' }, 401);
   const user = auth.listUsers().find((u) => u.id === s.userId);
   if (!user || user.disabled_at) {
@@ -141,7 +141,12 @@ function parseId(raw: string): number {
   return Number(raw);
 }
 function currentSession(c: Parameters<typeof getCookie>[0]): session.Session | null {
-  return session.get(getCookie(c, COOKIE), config.sessionTtlMinutes);
+  const s = session.get(getCookie(c, COOKIE), config.sessionTtlMinutes);
+  if (!s) return null;
+  // A session holds keys derived from the DEK, which survives passphrase
+  // rotation, so the wrap it was opened under is what must be rechecked.
+  if (s.epoch !== auth.passphraseEpoch(s.userId)) { session.destroy(s.id); return null; }
+  return s;
 }
 function clientIp(c: Parameters<typeof getCookie>[0]): string {
   if (config.trustProxy) {
@@ -156,8 +161,10 @@ function setSessionCookie(c: Parameters<typeof setCookie>[0], id: string): void 
     maxAge: config.sessionTtlMinutes * 60,
   });
 }
-function openSessionFor(userId: number, username: string, isAdmin: boolean, keys: scope.UserKeys): string {
-  return session.create({ userId, username, isAdmin, keys, db: userdb.open(userId) });
+function openSessionFor(
+  userId: number, username: string, isAdmin: boolean, keys: scope.UserKeys, epoch: string,
+): string {
+  return session.create({ userId, username, isAdmin, epoch, keys, db: userdb.open(userId) });
 }
 
 const routes = app
@@ -179,14 +186,14 @@ const routes = app
     const b = c.req.valid('json');
     const created = await auth.createUser({ username: b.username, passphrase: b.passphrase, admin: true });
     const unlocked = await auth.login(b.username, b.passphrase, clientIp(c));
-    const id = openSessionFor(unlocked.userId, unlocked.username, unlocked.isAdmin, unlocked.keys);
+    const id = openSessionFor(unlocked.userId, unlocked.username, unlocked.isAdmin, unlocked.keys, unlocked.epoch);
     setSessionCookie(c, id);
     return c.json({ ok: true as const, recovery_key: created.recoveryKey, user: { username: b.username, is_admin: true } });
   })
   .post('/api/auth/login', v('json', S.LoginSchema), async (c) => {
     const b = c.req.valid('json');
     const unlocked = await auth.login(b.username, b.passphrase, clientIp(c));
-    const id = openSessionFor(unlocked.userId, unlocked.username, unlocked.isAdmin, unlocked.keys);
+    const id = openSessionFor(unlocked.userId, unlocked.username, unlocked.isAdmin, unlocked.keys, unlocked.epoch);
     setSessionCookie(c, id);
     return c.json({ ok: true as const, user: { username: unlocked.username, is_admin: unlocked.isAdmin } });
   })
@@ -220,7 +227,9 @@ const routes = app
     const keys = { enc: Uint8Array.from(s.keys.enc), idx: Uint8Array.from(s.keys.idx) };
     const { userId, username, isAdmin } = s;
     session.destroyAllForUser(userId);
-    setSessionCookie(c, openSessionFor(userId, username, isAdmin, keys));
+    const epoch = auth.passphraseEpoch(userId);
+    if (!epoch) throw new AppError('INTERNAL', 'Passphrase wrap missing');
+    setSessionCookie(c, openSessionFor(userId, username, isAdmin, keys, epoch));
     return c.json({ ok: true as const });
   })
 
@@ -317,7 +326,10 @@ const routes = app
     const revoke = setInterval(() => {
       const s = session.get(sid, config.sessionTtlMinutes);
       const user = s ? auth.listUsers().find((u) => u.id === s.userId) : null;
-      if (!s || !user || user.disabled_at) { closed = true; clearInterval(beat); clearInterval(revoke); unsub(); }
+      const fresh = s ? auth.passphraseEpoch(s.userId) : null;
+      if (!s || !user || user.disabled_at || s.epoch !== fresh) {
+        closed = true; clearInterval(beat); clearInterval(revoke); unsub();
+      }
     }, 1000);
     stream.onAbort(() => { closed = true; clearInterval(beat); clearInterval(revoke); unsub(); });
     while (!closed) await stream.sleep(1000);

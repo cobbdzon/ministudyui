@@ -59,7 +59,7 @@ function makeClient(over: Partial<Parameters<typeof auth.createOAuthClient>[0]> 
   });
 }
 function makeSession(u: TestUser): string {
-  return session.create({ userId: u.id, username: u.username, isAdmin: false, keys: copyKeys(u.keys), db: userdb.open(u.id) });
+  return session.create({ userId: u.id, username: u.username, isAdmin: false, epoch: auth.passphraseEpoch(u.id)!, keys: copyKeys(u.keys), db: userdb.open(u.id) });
 }
 function authzQuery(clientId: string, over: Record<string, string | undefined> = {}): URLSearchParams {
   const q = new URLSearchParams();
