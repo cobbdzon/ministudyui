@@ -88,8 +88,10 @@ const questions: Array<[number, number, number, string, string, unknown, Record<
     [{ id: 'a', text: 'It is diagonalizable.' }, { id: 'b', text: 'It is orthogonal.' }, { id: 'c', text: 'It is singular.' }],
     { correct: 'a' }, 'Two independent eigenvectors give a basis of $\\mathbb{R}^2$, so $A=PDP^{-1}$.', 1],
   [7, 2, 3, 'latex', 'Show that eigenvectors of a symmetric matrix with distinct eigenvalues are orthogonal.', null,
-    { reference: 'If $Av=\\lambda v$ and $Aw=\\mu w$ with $\\lambda\\ne\\mu$, then $\\lambda v\\cdot w=(Av)\\cdot w=v\\cdot(Aw)=\\mu v\\cdot w$, so $(\\lambda-\\mu)v\\cdot w=0$ and $v\\cdot w=0$.',
-      rubric: 'Uses symmetry $A^T=A$ (2), compares both expansions of $v^T A w$ (1), concludes orthogonality (1).' },
+    {
+      reference: 'If $Av=\\lambda v$ and $Aw=\\mu w$ with $\\lambda\\ne\\mu$, then $\\lambda v\\cdot w=(Av)\\cdot w=v\\cdot(Aw)=\\mu v\\cdot w$, so $(\\lambda-\\mu)v\\cdot w=0$ and $v\\cdot w=0$.',
+      rubric: 'Uses symmetry $A^T=A$ (2), compares both expansions of $v^T A w$ (1), concludes orthogonality (1).'
+    },
     'Symmetry lets you move $A$ from one side of the inner product to the other.', 4],
 ];
 
@@ -171,7 +173,7 @@ scoped(() => store.tx(() => {
   for (const [attemptId, questionId, response, status, correct, points, feedback, gradedBy, gradedAt] of answers) {
     run('INSERT INTO answers (id, attempt_id, question_id, response, grading_status, is_correct, points_awarded, feedback, graded_by, graded_at) VALUES (?,?,?,?,?,?,?,?,?,?)',
       [++answerId, attemptId, questionId, S('answers', 'response', response), status, correct, points,
-        S('answers', 'feedback', feedback), gradedBy, gradedAt]);
+      S('answers', 'feedback', feedback), gradedBy, gradedAt]);
   }
 
   // Change records are a live feed for the UI; seed data is not a live change.

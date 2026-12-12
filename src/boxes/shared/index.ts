@@ -147,7 +147,7 @@ export function publish({ quizId, ownerUsername }: { quizId: number; ownerUserna
         SET title=?, description=?, shuffle=?, question_count=?, total_points=?, content_hash=?,
             owner_username=?, updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')
         WHERE id=?`, [snap.title, snap.description, snap.shuffle ? 1 : 0, snap.questions.length,
-          totalPoints, hash, ownerUsername, existing.id]);
+        totalPoints, hash, ownerUsername, existing.id]);
       rowId = existing.id;
       store.runOn(d, 'DELETE FROM shared_questions WHERE shared_quiz_id=?', [rowId]);
     } else {
@@ -155,14 +155,14 @@ export function publish({ quizId, ownerUsername }: { quizId: number; ownerUserna
         (owner_user_id, owner_username, source_quiz_id, title, description, shuffle,
          question_count, total_points, content_hash)
         VALUES (?,?,?,?,?,?,?,?,?)`, [userId, ownerUsername, quizId, snap.title, snap.description,
-          snap.shuffle ? 1 : 0, snap.questions.length, totalPoints, hash]);
+        snap.shuffle ? 1 : 0, snap.questions.length, totalPoints, hash]);
       rowId = Number(r.lastInsertRowid);
     }
     for (const q of snap.questions) {
       store.runOn(d, `INSERT INTO shared_questions
         (shared_quiz_id, position, type, prompt, choices_json, answer_json, explanation, points)
         VALUES (?,?,?,?,?,?,?,?)`, [rowId, q.position, q.type, q.prompt,
-          q.choices ? JSON.stringify(q.choices) : null, JSON.stringify(q.answer), q.explanation, q.points]);
+        q.choices ? JSON.stringify(q.choices) : null, JSON.stringify(q.answer), q.explanation, q.points]);
     }
     assertSize(d);
     return rowId;
@@ -196,13 +196,13 @@ export function get({ id }: { id: number }): SharedQuizDetail {
   if (!row) throw new AppError('NOT_FOUND', 'shared quiz not found');
   const questions = store.allOn<QuestionRow>(d,
     'SELECT * FROM shared_questions WHERE shared_quiz_id=? ORDER BY position', [id]).map((q) => {
-    const choices = parseJson<Choice[] | null>(q.choices_json, null);
-    return {
-      position: q.position, type: q.type, prompt: q.prompt, explanation: q.explanation,
-      points: q.points, ...(choices ? { choices } : {}),
-      answer: parseJson<QuestionAnswer>(q.answer_json, {}),
-    };
-  });
+      const choices = parseJson<Choice[] | null>(q.choices_json, null);
+      return {
+        position: q.position, type: q.type, prompt: q.prompt, explanation: q.explanation,
+        points: q.points, ...(choices ? { choices } : {}),
+        answer: parseJson<QuestionAnswer>(q.answer_json, {}),
+      };
+    });
   return { ...toSummary(row, scope.current().userId), questions };
 }
 

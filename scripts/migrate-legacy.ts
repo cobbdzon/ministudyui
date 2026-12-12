@@ -44,7 +44,7 @@ function promptHidden(label: string): string {
   stdin.setRawMode?.(true);
   let value = '';
   try {
-    for (;;) {
+    for (; ;) {
       const b = Buffer.alloc(1);
       if (readSync(0, b, 0, 1, null) === 0) break;
       const ch = b[0]!;

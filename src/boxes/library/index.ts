@@ -145,7 +145,7 @@ export function cardAdd({ deck, cards }: CardAddInput): { card_ids: number[] } {
       if (tags.length > 10) throw new AppError('VALIDATION', 'too many tags', `cards[${i}].tags`);
       const r = store.run('INSERT INTO cards (deck_id, front, back, tags_json, source) VALUES (?,?,?,?,?)',
         [d.id, vault.seal('cards', 'front', c.front), vault.seal('cards', 'back', c.back),
-          vault.seal('cards', 'tags_json', JSON.stringify(tags)), c.source || 'ai']);
+        vault.seal('cards', 'tags_json', JSON.stringify(tags)), c.source || 'ai']);
       ids.push(r.lastInsertRowid);
     });
     return ids;
@@ -424,9 +424,9 @@ export function questionUpdate({ questions }: QuestionUpdateInput): { ok: true; 
     for (const q of updates) {
       store.run('UPDATE questions SET position=?, type=?, prompt=?, choices_json=?, answer_json=?, explanation=?, points=? WHERE id=?',
         [q.position, q.type, vault.seal('questions', 'prompt', q.prompt),
-          q.choices ? vault.seal('questions', 'choices_json', JSON.stringify(q.choices)) : null,
-          vault.seal('questions', 'answer_json', JSON.stringify(q.answer)),
-          vault.seal('questions', 'explanation', q.explanation), q.points, q.id]);
+        q.choices ? vault.seal('questions', 'choices_json', JSON.stringify(q.choices)) : null,
+        vault.seal('questions', 'answer_json', JSON.stringify(q.answer)),
+        vault.seal('questions', 'explanation', q.explanation), q.points, q.id]);
     }
   });
   return { ok: true, question_ids: updates.map((q) => q.id) };

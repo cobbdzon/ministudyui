@@ -67,10 +67,10 @@ export function current(): CurrentContextResult {
     : null;
   const card = cardRow
     ? {
-        id: cardRow.id, deck_id: cardRow.deck_id,
-        front: vault.open('cards', 'front', cardRow.front)!, back: vault.open('cards', 'back', cardRow.back)!,
-        tags: parse<string[]>(vault.open('cards', 'tags_json', cardRow.tags_json), []), source: cardRow.source,
-      }
+      id: cardRow.id, deck_id: cardRow.deck_id,
+      front: vault.open('cards', 'front', cardRow.front)!, back: vault.open('cards', 'back', cardRow.back)!,
+      tags: parse<string[]>(vault.open('cards', 'tags_json', cardRow.tags_json), []), source: cardRow.source,
+    }
     : null;
 
   const questionRow = context.question_id
@@ -78,12 +78,12 @@ export function current(): CurrentContextResult {
     : null;
   const question = questionRow
     ? {
-        id: questionRow.id, quiz_id: questionRow.quiz_id, position: questionRow.position,
-        type: questionRow.type, prompt: vault.open('questions', 'prompt', questionRow.prompt)!,
-        choices: parse<Choice[] | null>(vault.open('questions', 'choices_json', questionRow.choices_json), null),
-        answer: parse<QuestionAnswer | null>(vault.open('questions', 'answer_json', questionRow.answer_json), null),
-        explanation: vault.open('questions', 'explanation', questionRow.explanation)!, points: questionRow.points,
-      }
+      id: questionRow.id, quiz_id: questionRow.quiz_id, position: questionRow.position,
+      type: questionRow.type, prompt: vault.open('questions', 'prompt', questionRow.prompt)!,
+      choices: parse<Choice[] | null>(vault.open('questions', 'choices_json', questionRow.choices_json), null),
+      answer: parse<QuestionAnswer | null>(vault.open('questions', 'answer_json', questionRow.answer_json), null),
+      explanation: vault.open('questions', 'explanation', questionRow.explanation)!, points: questionRow.points,
+    }
     : null;
 
   const deck = context.deck_id
@@ -94,9 +94,9 @@ export function current(): CurrentContextResult {
     : null;
   const yourAnswer = context.attempt_id && context.question_id
     ? store.get<AnswerStateRow>(
-        'SELECT response, grading_status, is_correct, points_awarded, feedback FROM answers WHERE attempt_id = ? AND question_id = ?',
-        [context.attempt_id, context.question_id],
-      )
+      'SELECT response, grading_status, is_correct, points_awarded, feedback FROM answers WHERE attempt_id = ? AND question_id = ?',
+      [context.attempt_id, context.question_id],
+    )
     : null;
 
   return {

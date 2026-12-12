@@ -71,7 +71,7 @@ export interface QuestionAnswer {
 export type SrsPreview = Record<'again' | 'hard' | 'good' | 'easy', string>;
 export type SrsState = Pick<CardStateRow, 'ease' | 'interval_days' | 'reps' | 'lapses'>;
 export type SrsSnapshot = SrsState & Pick<CardStateRow, 'due_at' | 'last_reviewed_at'>;
-export interface SrsResult extends SrsSnapshot {}
+export interface SrsResult extends SrsSnapshot { }
 
 // ---- DTOs the UI consumes ----
 export interface CardDto {

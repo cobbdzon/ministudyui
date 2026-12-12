@@ -82,7 +82,7 @@ export function review({ cardId, rating }: ReviewBoxInput): { ok: true; review_i
   return store.tx(() => {
     store.run('UPDATE card_state SET ease=?, interval_days=?, reps=?, lapses=?, due_at=?, last_reviewed_at=? WHERE card_id=?',
       [newState.ease, newState.interval_days, newState.reps, newState.lapses,
-        newState.due_at, newState.last_reviewed_at, cardId]);
+      newState.due_at, newState.last_reviewed_at, cardId]);
     const r = store.run('INSERT INTO reviews (card_id, rating, prev_interval, new_interval, prev_ease, new_ease, prev_state_json) VALUES (?,?,?,?,?,?,?)',
       [cardId, rating, state.interval_days, newState.interval_days, state.ease, newState.ease, JSON.stringify(snapshot)]);
     return { ok: true as const, review_id: r.lastInsertRowid };

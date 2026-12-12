@@ -691,6 +691,7 @@ kbd {
     opacity: 0;
     transform: translateY(8px) scale(0.97);
   }
+
   to {
     opacity: 1;
     transform: none;
@@ -829,6 +830,7 @@ kbd {
     opacity: 0;
     transform: translateY(10px) scale(0.98);
   }
+
   to {
     opacity: 1;
     transform: none;
@@ -920,12 +922,9 @@ kbd {
   border-radius: 50%;
   appearance: none;
   border: 0 solid;
-  background: conic-gradient(
-      from var(--pending-from),
+  background: conic-gradient(from var(--pending-from),
       var(--pending-spinner-color) calc(var(--pending-to) - var(--pending-from)),
-      transparent 0
-    )
-    var(--pending-track-color);
+      transparent 0) var(--pending-track-color);
 
   @supports (background-clip: border-area) {
     background-clip: border-area;
@@ -934,15 +933,12 @@ kbd {
   }
 
   @supports not (background-clip: border-area) {
-    mask-image: radial-gradient(
-      farthest-side,
-      transparent calc(100% - var(--pending-thickness)),
-      black calc(100% - var(--pending-thickness))
-    );
+    mask-image: radial-gradient(farthest-side,
+        transparent calc(100% - var(--pending-thickness)),
+        black calc(100% - var(--pending-thickness)));
   }
 
-  animation: pending-spin var(--pending-used-duration) linear infinite
-    var(--pending-dash-animation, );
+  animation: pending-spin var(--pending-used-duration) linear infinite var(--pending-dash-animation, );
 }
 
 /* Native progress chrome must not paint over the ring. Keep vendor
@@ -1066,12 +1062,10 @@ kbd {
 
 .skeleton {
   border-radius: var(--md-sys-shape-corner-small);
-  background: linear-gradient(
-    90deg,
-    var(--md-sys-color-surface-container) 25%,
-    var(--md-sys-color-surface-container-high) 50%,
-    var(--md-sys-color-surface-container) 75%
-  );
+  background: linear-gradient(90deg,
+      var(--md-sys-color-surface-container) 25%,
+      var(--md-sys-color-surface-container-high) 50%,
+      var(--md-sys-color-surface-container) 75%);
   background-size: 200% 100%;
   animation: skeleton 1.4s ease-in-out infinite;
 }
@@ -1152,9 +1146,11 @@ kbd {
   0% {
     box-shadow: 0 0 0 0 color-mix(in srgb, var(--md-sys-color-success) 50%, transparent);
   }
+
   70% {
     box-shadow: 0 0 0 6px transparent;
   }
+
   100% {
     box-shadow: 0 0 0 0 transparent;
   }
@@ -1262,7 +1258,7 @@ kbd {
   transform: none;
 }
 
-.copy-btn[data-failed] + .copy-feedback {
+.copy-btn[data-failed]+.copy-feedback {
   color: var(--md-sys-color-error);
 }
 

@@ -368,12 +368,12 @@ button.list__row:active {
   }
 }
 
-.view-enter > * {
+.view-enter>* {
   animation: mi-fade var(--mi-m) var(--mi-out) both;
 }
 
 @for $i from 2 through 6 {
-  .view-enter > *:nth-child(#{$i}) {
+  .view-enter>*:nth-child(#{$i}) {
     animation-delay: #{($i - 1) * 25}ms;
   }
 }
@@ -388,6 +388,7 @@ button.list__row:active {
 }
 
 @for $i from 1 through 8 {
+
   .view-enter .list__row:nth-child(#{$i}),
   .view-enter .attempt-row:nth-child(#{$i}),
   .view-enter .card-list__item:nth-child(#{$i}),
@@ -434,7 +435,8 @@ button.list__row:active {
 
 /* Keep reduced-motion users from waiting out stagger delays. */
 @media (prefers-reduced-motion: reduce) {
-  .view-enter > *,
+
+  .view-enter>*,
   .view-enter .list__row,
   .view-enter .attempt-row,
   .view-enter .card-list__item,

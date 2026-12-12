@@ -297,7 +297,7 @@ function validInvite(d: Database, code: string): InviteRow {
   const stored = invite ? Buffer.from(invite.code_hash, 'hex') : Buffer.alloc(32);
   const matched = vault.constantTimeEqual(Buffer.from(hash, 'hex'), stored);
   if (!invite || !matched || invite.used_at || invite.used_by ||
-      new Date(invite.expires_at).getTime() <= Date.now()) {
+    new Date(invite.expires_at).getTime() <= Date.now()) {
     throw new AppError('VALIDATION', 'Invite is invalid, used or expired', 'invite');
   }
   return invite;
@@ -693,8 +693,8 @@ export function createOAuthAuthorization(input: {
       store.runOn(d,
         'INSERT INTO oauth_codes(code_id, code_hash, client_id, user_id, grant_id, redirect_uri, code_challenge, scope, mode, resource, pending_wrap, pending_salt, expires_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)',
         [codeId, oauth.sha256Hex(codeObj.text), input.clientId, input.userId, grantId,
-         input.redirectUri, input.codeChallenge, oauth.normalizeScope(scopes), input.mode, input.resource,
-         pendingWrap, Buffer.from(pendingSalt).toString('base64'), expiresAt]);
+          input.redirectUri, input.codeChallenge, oauth.normalizeScope(scopes), input.mode, input.resource,
+          pendingWrap, Buffer.from(pendingSalt).toString('base64'), expiresAt]);
       return { code: codeObj.text, redirectUri: input.redirectUri, grantId, expiresAt };
     });
   } finally {
@@ -816,7 +816,7 @@ export function refreshOAuthToken(input: {
     }
     const user = store.getOn<UserRow>(d, 'SELECT * FROM users WHERE id=?', [grant.user_id]);
     if (new Date(row.expires_at).getTime() <= Date.now() || grant.revoked_at || !user || user.disabled_at ||
-        !grant.refresh_wrap || !grant.refresh_salt) {
+      !grant.refresh_wrap || !grant.refresh_salt) {
       fail('invalid_grant', 'Invalid refresh token'); return;
     }
     const secretBytes = Buffer.from(m[2]!, 'base64url');
@@ -943,9 +943,9 @@ export function listOAuthGrants(userId: number): OAuthGrantSummary[] {
        FROM oauth_grants g JOIN oauth_clients c ON c.client_id = g.client_id
       WHERE g.user_id=? AND g.activated_at IS NOT NULL AND g.revoked_at IS NULL
       ORDER BY g.id DESC`, [userId]) as unknown as Array<{
-        id: number; client_id: string; client_name: string; mode: 'read' | 'write';
-        scope: string; created_at: string; last_used_at: string | null;
-      }>;
+      id: number; client_id: string; client_name: string; mode: 'read' | 'write';
+      scope: string; created_at: string; last_used_at: string | null;
+    }>;
   return rows.map((r) => ({
     id: r.id, clientId: r.client_id, clientName: r.client_name,
     mode: r.mode, scope: r.scope, createdAt: r.created_at, lastUsedAt: r.last_used_at,

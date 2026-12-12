@@ -64,7 +64,7 @@ app.use('*', async (c, next) => {
   const origin = c.req.header('origin');
   const reqPath = c.req.path.replace(/\/+$/, '') || '/';
   if (origin && !config.isAllowedOrigin(origin) &&
-      !(c.req.method === 'POST' && OAUTH_ORIGIN_EXEMPT.has(reqPath))) {
+    !(c.req.method === 'POST' && OAUTH_ORIGIN_EXEMPT.has(reqPath))) {
     return c.json({ code: 'FORBIDDEN', message: 'bad host/origin' }, 403);
   }
   c.header('Content-Security-Policy', CSP);
@@ -395,10 +395,12 @@ const routes = app
   // shared (plaintext) quiz library — session-gated like every /api route
   .get('/api/shared/quizzes', v('query', S.SharedListQuerySchema), (c) => {
     const q = c.req.valid('query');
-    return c.json({ quizzes: shared.list({
-      q: q.q, mine: q.mine === '1' || q.mine === 'true',
-      limit: Number(q.limit || 0) || 50,
-    }) });
+    return c.json({
+      quizzes: shared.list({
+        q: q.q, mine: q.mine === '1' || q.mine === 'true',
+        limit: Number(q.limit || 0) || 50,
+      })
+    });
   })
   .get('/api/shared/quizzes/:id', (c) =>
     c.json(shared.get({ id: parseId(c.req.param('id')) })))
@@ -408,9 +410,11 @@ const routes = app
   })
   .post('/api/shared/quizzes', v('json', S.SharedPublishSchema), (c) => {
     const s = currentSession(c)!;
-    return c.json({ ok: true as const, quiz: shared.publish({
-      quizId: c.req.valid('json').quiz_id, ownerUsername: s.username,
-    }) });
+    return c.json({
+      ok: true as const, quiz: shared.publish({
+        quizId: c.req.valid('json').quiz_id, ownerUsername: s.username,
+      })
+    });
   })
   .delete('/api/shared/quizzes/:id', (c) => {
     const s = currentSession(c)!;
@@ -425,10 +429,12 @@ const routes = app
     c.json(attempts.start({ quizId: c.req.valid('json').quiz_id })))
   .get('/api/attempts', v('query', S.AttemptListQuerySchema), (c) => {
     const q = c.req.valid('query');
-    return c.json({ attempts: attempts.list({
-      status: q.status, quizId: q.quiz_id ? Number(q.quiz_id || 0) : undefined,
-      limit: Number(q.limit || 0) || 20,
-    }) });
+    return c.json({
+      attempts: attempts.list({
+        status: q.status, quizId: q.quiz_id ? Number(q.quiz_id || 0) : undefined,
+        limit: Number(q.limit || 0) || 20,
+      })
+    });
   })
   .get('/api/attempts/:id', v('query', S.AttemptGetQuerySchema), (c) =>
     c.json(attempts.get({

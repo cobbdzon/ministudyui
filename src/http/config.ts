@@ -41,7 +41,7 @@ export function loadConfig(): HttpConfig {
     try {
       const u = new URL(publicOrigin);
       if (u.protocol !== 'https:' || u.pathname !== '/' || u.search || u.hash ||
-          u.username || u.password) oauthConfigError = true;
+        u.username || u.password) oauthConfigError = true;
       else oauthIssuer = u.origin;
     } catch { oauthConfigError = true; }
   }
