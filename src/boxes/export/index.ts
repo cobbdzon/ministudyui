@@ -63,7 +63,25 @@ export function bundle(): ExportBundle {
   const attempts = store.all<AttemptRow>('SELECT * FROM attempts ORDER BY id');
   const answers = store.all<AnswerRow>('SELECT * FROM answers ORDER BY id');
   const deckName = new Map(decks.map((d) => [d.id, open('decks', 'name', d.name)]));
-  const questionIds = new Map(questions.map((q) => [q.id, q]));
+  // Group children by parent once: mapping stays linear in the row counts.
+  const cardsByDeck = new Map<number, CardRow[]>();
+  for (const c of cards) {
+    const list = cardsByDeck.get(c.deck_id) ?? [];
+    list.push(c);
+    cardsByDeck.set(c.deck_id, list);
+  }
+  const questionsByQuiz = new Map<number, QuestionRow[]>();
+  for (const q of questions) {
+    const list = questionsByQuiz.get(q.quiz_id) ?? [];
+    list.push(q);
+    questionsByQuiz.set(q.quiz_id, list);
+  }
+  const answersByAttempt = new Map<number, AnswerRow[]>();
+  for (const a of answers) {
+    const list = answersByAttempt.get(a.attempt_id) ?? [];
+    list.push(a);
+    answersByAttempt.set(a.attempt_id, list);
+  }
 
   return {
     exported_at: new Date().toISOString(),
@@ -71,7 +89,7 @@ export function bundle(): ExportBundle {
       name: open('decks', 'name', d.name),
       description: open('decks', 'description', d.description),
       created_at: d.created_at,
-      cards: cards.filter((c) => c.deck_id === d.id).map((c) => ({
+      cards: (cardsByDeck.get(d.id) ?? []).map((c) => ({
         front: open('cards', 'front', c.front), back: open('cards', 'back', c.back),
         tags: json<string[]>(open('cards', 'tags_json', c.tags_json), []),
         source: c.source as 'user' | 'ai' | 'import',
@@ -83,7 +101,7 @@ export function bundle(): ExportBundle {
       description: open('quizzes', 'description', q.description),
       deck: q.deck_id ? deckName.get(q.deck_id) : undefined,
       shuffle: !!q.shuffle,
-      questions: questions.filter((x) => x.quiz_id === q.id).map((x) => {
+      questions: (questionsByQuiz.get(q.id) ?? []).map((x) => {
         const answer = json<QuestionAnswer>(open('questions', 'answer_json', x.answer_json), {});
         return {
           type: x.type as never,
@@ -104,7 +122,7 @@ export function bundle(): ExportBundle {
       id: a.id, quiz_id: a.quiz_id, started_at: a.started_at, submitted_at: a.submitted_at,
       status: a.status, score: a.score, max_score: a.max_score,
       question_order: json<number[] | null>(a.question_order_json, null),
-      answers: answers.filter((x) => x.attempt_id === a.id).map((x) => ({
+      answers: (answersByAttempt.get(a.id) ?? []).map((x) => ({
         question_id: x.question_id,
         response: open('answers', 'response', x.response),
         grading_status: x.grading_status, is_correct: x.is_correct,

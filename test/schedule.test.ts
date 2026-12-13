@@ -2,6 +2,7 @@ import { afterAll, beforeEach, describe, expect, it } from 'bun:test';
 import * as store from '../src/boxes/store/index.js';
 import * as library from '../src/boxes/library/index.js';
 import * as study from '../src/boxes/study/index.js';
+import * as vault from '../src/boxes/vault/index.js';
 import type { CardStateRow } from '../shared/types.js';
 
 let deckId: number;
@@ -92,6 +93,55 @@ describe('card scheduling overrides', () => {
     const before = study.stats({ deck: deckId }).due;
     study.cardSchedule({ cardId: cardIds[0], ignored: true });
     expect(study.stats({ deck: deckId }).due).toBe(before - 1);
+  });
+
+  it('clamps the stats day window into 1..365', () => {
+    expect(study.stats({ deck: deckId, days: -5 }).reviews_per_day.length).toBeLessThanOrEqual(1);
+    expect(study.stats({ deck: deckId, days: 1e9 }).reviews_per_day.length).toBeLessThanOrEqual(365);
+    expect(study.stats({ deck: deckId, days: 0 }).reviews_per_day.length).toBeLessThanOrEqual(30);
+  });
+
+  it('samples weakest tags from the 2000 most-lapsed cards', () => {
+    store.tx(() => {
+      for (let i = 0; i < 2001; i += 1) {
+        const r = store.run(
+          'INSERT INTO cards (deck_id, front, back, tags_json, source) VALUES (?,?,?,?,?)',
+          [deckId, 'x', 'y', vault.seal('cards', 'tags_json', JSON.stringify([i === 2000 ? 'only-lowest' : 'common'])), 'user']);
+        store.run('UPDATE card_state SET lapses=? WHERE card_id=?', [2001 - i, r.lastInsertRowid]);
+      }
+    });
+    const tags = study.stats({ deck: deckId }).weakest_tags.map((t) => t.tag);
+    expect(tags).toContain('common');
+    expect(tags).not.toContain('only-lowest');
+  });
+
+  it('bounds the card search scan and flags truncation', () => {
+    store.tx(() => {
+      for (let i = 0; i < 5001; i += 1) {
+        store.run(
+          'INSERT INTO cards (deck_id, front, back, tags_json, source) VALUES (?,?,?,?,?)',
+          [deckId,
+            vault.seal('cards', 'front', i === 0 ? 'needle-front' : `front-${i}`),
+            vault.seal('cards', 'back', 'back'),
+            vault.seal('cards', 'tags_json', '[]'), 'user']);
+      }
+    });
+    const found = library.cardSearch({ deck: deckId, query: 'needle-front', limit: 20, offset: 0 });
+    expect(found.cards).toHaveLength(1);
+    const none = library.cardSearch({ deck: deckId, query: 'no-such-text-anywhere', limit: 20, offset: 0 });
+    expect(none.cards).toHaveLength(0);
+    expect(none.truncated).toBe(true);
+  });
+
+  it('pages the deck list by id with a bounded page size', () => {
+    library.deckCreate({ name: 'AaaFirst' });
+    library.deckCreate({ name: 'BbbSecond' });
+    const page1 = library.deckList({ limit: 2, offset: 0 });
+    const page2 = library.deckList({ limit: 2, offset: 2 });
+    expect(page1).toHaveLength(2);
+    expect(page2.map((d) => d.name)).toEqual(['BbbSecond']);
+    expect(page1.map((d) => d.id)).not.toContain(page2[0]!.id);
+    expect(library.deckList({ limit: 10000 })).toHaveLength(3);
   });
 
   it('rejects empty and out-of-range overrides', () => {

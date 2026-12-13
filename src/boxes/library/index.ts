@@ -10,6 +10,10 @@ import type {
   QuizRow, QuizSummary, QuizUpdateInput, Source, ValidatedQuestion,
 } from '../../../shared/types.js';
 
+/** Hard total per quiz: bounds every read path that loads a whole quiz. */
+export const MAX_QUESTIONS_PER_QUIZ = 200;
+export const MAX_DECKS_PER_USER = 2000;
+
 function resolveDeck(deck: DeckRef): DeckRow {
   const r = typeof deck === 'number'
     ? store.get<DeckRow>('SELECT * FROM decks WHERE id=?', [deck])
@@ -69,6 +73,9 @@ function openQuestion(row: RawQuestion): RawQuestion {
 
 export function deckCreate({ name, description }: { name: string; description?: string }): DeckCreated {
   if (!name || name.length < 1 || name.length > 120) throw new AppError('VALIDATION', 'name length', 'name');
+  if (store.count('SELECT COUNT(*) AS n FROM decks') >= MAX_DECKS_PER_USER) {
+    throw new AppError('CONFLICT', 'deck limit reached', 'decks');
+  }
   const d = description || '';
   if (d.length > 2000) throw new AppError('VALIDATION', 'description too long', 'description');
   const nameKey = vault.indexValue(name.toLowerCase());
@@ -84,16 +91,13 @@ export function deckCreate({ name, description }: { name: string; description?: 
   }
 }
 
-export function deckList(): DeckRow[] {
-  // The old query relied on the column's NOCASE collation; names are encrypted
-  // now, so decrypt first and sort case-insensitively in JS.
-  return store.all<DeckRow>('SELECT * FROM decks')
-    .map(openDeck)
-    .sort((a, b) => {
-      const an = a.name.toLowerCase();
-      const bn = b.name.toLowerCase();
-      return an < bn ? -1 : an > bn ? 1 : 0;
-    });
+export function deckList(opts: { limit?: number; offset?: number } = {}): DeckRow[] {
+  const limit = Math.min(Math.max(Math.trunc(Number(opts.limit) || 50), 1), 100);
+  const offset = Math.max(0, Math.trunc(Number(opts.offset) || 0));
+  // Paged in SQL by plaintext id before decrypting anything. (Name order
+  // would need a blind index; out of scope.)
+  return store.all<DeckRow>('SELECT * FROM decks ORDER BY id LIMIT ? OFFSET ?', [limit, offset])
+    .map(openDeck);
 }
 
 export function deckDelete({ deck, confirmName, deleteQuizzes = false }: DeckDeleteBoxInput): OkResponse {
@@ -175,32 +179,44 @@ export function cardDelete({ cardIds }: CardDeleteBoxInput): OkResponse {
 }
 
 type CardWithState = CardRow & Pick<CardStateRow, 'due_at' | 'ignored'>;
-interface CardSearchResult { cards: CardWithState[]; total: number }
+interface CardSearchResult { cards: CardWithState[]; total: number; truncated?: boolean }
+const CARD_SEARCH_SCAN_MAX = 5000;
 export function cardSearch({ query, deck, tag, source, limit, offset }: {
   query?: string; deck?: DeckRef; tag?: string; source?: string; limit?: number; offset?: number;
 }): CardSearchResult {
   const lim = Math.min(Math.max(limit || 20, 1), 100);
-  const off = offset || 0;
+  const off = Math.max(0, offset || 0);
   // Only plaintext predicates stay in SQL; query/tag filtering needs decrypted
-  // content, so it happens in JS after the candidate rows are fetched.
+  // content, so it happens in JS — but over bounded, id-ordered batches, and
+  // only until the requested page is filled.
   let sql = 'SELECT c.*, cs.due_at, cs.ignored FROM cards c JOIN card_state cs ON cs.card_id=c.id WHERE 1=1';
   const params: (string | number)[] = [];
   if (deck !== undefined) { const d = resolveDeck(deck); sql += ' AND c.deck_id=?'; params.push(d.id); }
   if (source) { sql += ' AND c.source=?'; params.push(source); }
-  sql += ' ORDER BY c.id';
-  const candidates = store.all<CardWithState>(sql, params);
+  sql += ' ORDER BY c.id LIMIT ? OFFSET ?';
   const q = query ? query.toLowerCase() : null;
   const matched: CardWithState[] = [];
-  for (const row of candidates) {
-    const front = vault.open('cards', 'front', row.front)!;
-    const back = vault.open('cards', 'back', row.back)!;
-    const tagsJson = vault.open('cards', 'tags_json', row.tags_json)!;
-    if (q !== null && !front.toLowerCase().includes(q) && !back.toLowerCase().includes(q)) continue;
-    if (tag !== undefined && !(JSON.parse(tagsJson) as string[]).includes(tag)) continue;
-    matched.push({ ...row, front, back, tags_json: tagsJson });
+  let scanned = 0;
+  let truncated = false;
+  while (scanned < CARD_SEARCH_SCAN_MAX && matched.length < off + lim) {
+    const batchSize = Math.min(200, CARD_SEARCH_SCAN_MAX - scanned);
+    const batch = store.all<CardWithState>(sql, [...params, batchSize, scanned]);
+    if (!batch.length) break;
+    scanned += batch.length;
+    for (const row of batch) {
+      const front = vault.open('cards', 'front', row.front)!;
+      const back = vault.open('cards', 'back', row.back)!;
+      const tagsJson = vault.open('cards', 'tags_json', row.tags_json)!;
+      if (q !== null && !front.toLowerCase().includes(q) && !back.toLowerCase().includes(q)) continue;
+      if (tag !== undefined && !(JSON.parse(tagsJson) as string[]).includes(tag)) continue;
+      matched.push({ ...row, front, back, tags_json: tagsJson });
+      if (matched.length >= off + lim) break;
+    }
+    if (batch.length < batchSize) break;
+    if (scanned >= CARD_SEARCH_SCAN_MAX && matched.length < off + lim) truncated = true;
   }
   const cards = matched.slice(off, off + lim);
-  return { cards, total: cards.length };
+  return { cards, total: cards.length, ...(truncated ? { truncated: true } : {}) };
 }
 
 // A permissive shape accepted by validateQuestion. Callers pass either a
@@ -223,18 +239,23 @@ export function validateQuestion(q: QuestionLike, i: number): ValidatedQuestion 
     throw new AppError('VALIDATION', 'points', `questions[${i}].points`);
   let answer: QuestionAnswer;
   const type = q.type as QuestionType;
-  if (type === 'mcq') {
+  if (type === 'mcq' || type === 'multi') {
     if (!Array.isArray(q.choices) || q.choices.length < 2 || q.choices.length > 8)
       throw new AppError('VALIDATION', 'choices', `questions[${i}].choices`);
-    if (!q.choices.some((c) => c.id === q.correct))
-      throw new AppError('VALIDATION', 'correct', `questions[${i}].correct`);
-    answer = { correct: q.correct };
-  } else if (type === 'multi') {
-    if (!Array.isArray(q.choices) || q.choices.length < 2 || q.choices.length > 8)
+    const choiceIds = q.choices.map((c) => c.id);
+    if (new Set(choiceIds).size !== choiceIds.length)
       throw new AppError('VALIDATION', 'choices', `questions[${i}].choices`);
-    if (!Array.isArray(q.correct) || q.correct.length < 1)
-      throw new AppError('VALIDATION', 'correct', `questions[${i}].correct`);
-    answer = { correct: q.correct };
+    if (type === 'mcq') {
+      if (!choiceIds.includes(q.correct as string))
+        throw new AppError('VALIDATION', 'correct', `questions[${i}].correct`);
+      answer = { correct: q.correct };
+    } else {
+      if (!Array.isArray(q.correct) || q.correct.length < 1 ||
+        new Set(q.correct).size !== q.correct.length ||
+        !q.correct.every((id) => choiceIds.includes(id)))
+        throw new AppError('VALIDATION', 'correct', `questions[${i}].correct`);
+      answer = { correct: q.correct };
+    }
   } else if (type === 'numeric') {
     if (typeof q.value !== 'number') throw new AppError('VALIDATION', 'value', `questions[${i}].value`);
     answer = { value: q.value, tolerance: q.tolerance ?? 0, tolerance_type: q.tolerance_type || 'abs', unit: q.unit ?? null };
@@ -253,6 +274,8 @@ export function quizCreate({ title, description, deck, shuffle = false, question
   if (!title || title.length < 1 || title.length > 200) throw new AppError('VALIDATION', 'title', 'title');
   if (!Array.isArray(questions) || questions.length < 1 || questions.length > 100)
     throw new AppError('VALIDATION', 'questions', 'questions');
+  if (questions.length > MAX_QUESTIONS_PER_QUIZ)
+    throw new AppError('VALIDATION', `a quiz can hold at most ${MAX_QUESTIONS_PER_QUIZ} questions`, 'questions');
   const deckId = deck !== undefined ? resolveDeck(deck).id : null;
   if (deckId !== null && store.get('SELECT id FROM quizzes WHERE deck_id=?', [deckId]))
     throw new AppError('CONFLICT', 'deck already has a quiz', 'deck');
@@ -277,6 +300,9 @@ export function quizAddQuestions({ quizId, questions }: QuizAddQuestionsInput): 
   getQuiz(quizId);
   if (!Array.isArray(questions) || questions.length < 1 || questions.length > 100)
     throw new AppError('VALIDATION', 'questions', 'questions');
+  const current = store.count('SELECT COUNT(*) AS n FROM questions WHERE quiz_id=?', [quizId]);
+  if (current + questions.length > MAX_QUESTIONS_PER_QUIZ)
+    throw new AppError('VALIDATION', `a quiz can hold at most ${MAX_QUESTIONS_PER_QUIZ} questions`, 'questions');
   const qs = questions.map((q, i) => validateQuestion(q, i));
   return store.tx(() => {
     const maxPos = store.get<{ m: number }>('SELECT COALESCE(MAX(position),0) AS m FROM questions WHERE quiz_id=?', [quizId])?.m ?? 0;

@@ -150,7 +150,13 @@ export function registerTools(server: McpServer, opts: ToolOptions): void {
   type LatexArgs = z.infer<typeof LatexInput>;
 
   register('deck_create', { description: 'Create a deck', inputSchema: DeckCreateInput }, wrap((a: DeckCreateArgs) => library.deckCreate(a)));
-  register('deck_list', { description: 'List decks', inputSchema: {} }, wrap(() => ({ decks: library.deckList() })));
+  register('deck_list', {
+    description: 'List decks (paged by id; default 50, max 100 per page)',
+    inputSchema: z.object({
+      limit: z.number().int().min(1).max(100).optional(),
+      offset: z.number().int().min(0).optional(),
+    }),
+  }, wrap((a: { limit?: number; offset?: number }) => ({ decks: library.deckList(a) })));
   register('deck_delete', { description: 'Delete a deck', inputSchema: DeckDeleteInput }, wrap((a: DeckDeleteArgs) => library.deckDelete({ deck: a.deck, confirmName: a.confirm_name })));
   register('deck_update', { description: 'Rename a deck and/or edit its description (provide at least one)', inputSchema: DeckUpdateInput }, wrap((a: DeckUpdateArgs) => library.deckUpdate({ deck: a.deck, name: a.name, description: a.description })));
 
@@ -163,7 +169,7 @@ export function registerTools(server: McpServer, opts: ToolOptions): void {
   register('card_search', { description: 'Search cards', inputSchema: CardSearchInput }, wrap((a: CardSearchArgs) => library.cardSearch(a)));
 
   register('quiz_create', { description: 'Create quiz', inputSchema: QuizCreateInput }, wrap((a: QuizCreateArgs) => library.quizCreate(a)));
-  register('quiz_add_questions', { description: 'Add questions', inputSchema: QuizAddInput }, wrap((a: QuizAddArgs) => library.quizAddQuestions({ quizId: a.quiz_id, questions: a.questions })));
+  register('quiz_add_questions', { description: `Add questions (a quiz can hold at most ${library.MAX_QUESTIONS_PER_QUIZ} questions in total)`, inputSchema: QuizAddInput }, wrap((a: QuizAddArgs) => library.quizAddQuestions({ quizId: a.quiz_id, questions: a.questions })));
   register('quiz_get', { description: 'Get quiz', inputSchema: QuizGetInput }, wrap((a: QuizGetArgs) => library.quizGet({ quizId: a.quiz_id, includeAnswers: a.include_answers })));
   register('quiz_list', { description: 'List quizzes', inputSchema: QuizListInput }, wrap((a: QuizListArgs) => ({ quizzes: library.quizList(a) })));
   register('quiz_update', { description: 'Edit a quiz title, description, deck, source or shuffle setting (only provided fields change)', inputSchema: QuizUpdateInput }, wrap((a: QuizUpdateArgs) => library.quizUpdate({ quizId: a.quiz_id, title: a.title, description: a.description, deck: a.deck, source: a.source, shuffle: a.shuffle })));

@@ -104,7 +104,7 @@ export function undo(): { ok: true; card_id: number } {
 }
 
 export function stats({ deck, days }: StatsInput): StatsDto {
-  const d = days || 30;
+  const d = Math.min(365, Math.max(1, Math.trunc(days || 30)));
   let deckId: number | null = null;
   if (deck !== undefined) {
     const row = typeof deck === 'number'
@@ -152,10 +152,13 @@ export function stats({ deck, days }: StatsInput): StatsDto {
 
   // ---- weakest tags: summed lapses across tags, top 6 with at least one lapse ----
   // tags_json is encrypted, so expand/decompose it here instead of SQL json_each.
+  // Bounded sample: the 2000 most-lapsed cards, selected on the plaintext
+  // `lapses` column before any decryption; the widget is a sample, not exhaustive.
   const tagRows = store.all<{ tags_json: string; lapses: number }>(
     `SELECT c.tags_json, cs.lapses
      FROM cards c JOIN card_state cs ON cs.card_id = c.id
-     WHERE (? IS NULL OR c.deck_id = ?)`, [deckParam, deckParam]);
+     WHERE (? IS NULL OR c.deck_id = ?)
+     ORDER BY cs.lapses DESC LIMIT 2000`, [deckParam, deckParam]);
   const tagTotals = new Map<string, { cards: number; lapses: number }>();
   for (const r of tagRows) {
     const tags = JSON.parse(vault.open('cards', 'tags_json', r.tags_json)!) as string[];
@@ -175,18 +178,35 @@ export function stats({ deck, days }: StatsInput): StatsDto {
   return { total, due, reviews_per_day: rpd, retention, interval_distribution, weakest_tags };
 }
 
+interface DeckSummaryRow extends DeckRow {
+  due_count: number; new_count: number; total_count: number;
+  mature_count: number; ignored_count: number; quiz_count: number;
+}
+
 export function deckSummaries(): DeckSummary[] {
-  const decks = store.all<DeckRow>('SELECT * FROM decks');
-  return decks.map((d) => ({
+  // One aggregate query for every deck row; only name/description decrypt.
+  const rows = store.all<DeckSummaryRow>(
+    `SELECT d.id, d.name, d.description, d.name_key, d.created_at,
+       SUM(CASE WHEN cs.ignored = 0 AND cs.due_at <= strftime('%Y-%m-%dT%H:%M:%fZ','now') THEN 1 ELSE 0 END) AS due_count,
+       SUM(CASE WHEN cs.reps = 0 THEN 1 ELSE 0 END) AS new_count,
+       COUNT(c.id) AS total_count,
+       SUM(CASE WHEN cs.reps >= 3 THEN 1 ELSE 0 END) AS mature_count,
+       SUM(CASE WHEN cs.ignored = 1 THEN 1 ELSE 0 END) AS ignored_count,
+       (SELECT COUNT(*) FROM quizzes q WHERE q.deck_id = d.id) AS quiz_count
+     FROM decks d
+     LEFT JOIN cards c ON c.deck_id = d.id
+     LEFT JOIN card_state cs ON cs.card_id = c.id
+     GROUP BY d.id`);
+  return rows.map((d) => ({
     id: d.id,
     name: vault.open('decks', 'name', d.name)!,
     description: vault.open('decks', 'description', d.description)!,
-    due: store.count('SELECT COUNT(*) AS n FROM cards c JOIN card_state cs ON cs.card_id=c.id WHERE c.deck_id=? AND cs.ignored = 0 AND cs.due_at <= strftime(\'%Y-%m-%dT%H:%M:%fZ\',\'now\')', [d.id]),
-    new: store.count('SELECT COUNT(*) AS n FROM cards c JOIN card_state cs ON cs.card_id=c.id WHERE c.deck_id=? AND cs.reps = 0', [d.id]),
-    total: store.count('SELECT COUNT(*) AS n FROM cards WHERE deck_id=?', [d.id]),
-    mature: store.count('SELECT COUNT(*) AS n FROM cards c JOIN card_state cs ON cs.card_id=c.id WHERE c.deck_id=? AND cs.reps >= 3', [d.id]),
-    ignored: store.count('SELECT COUNT(*) AS n FROM cards c JOIN card_state cs ON cs.card_id=c.id WHERE c.deck_id=? AND cs.ignored = 1', [d.id]),
-    quizzes: store.count('SELECT COUNT(*) AS n FROM quizzes WHERE deck_id=?', [d.id]),
+    due: Number(d.due_count ?? 0),
+    new: Number(d.new_count ?? 0),
+    total: Number(d.total_count ?? 0),
+    mature: Number(d.mature_count ?? 0),
+    ignored: Number(d.ignored_count ?? 0),
+    quizzes: Number(d.quiz_count ?? 0),
   })).sort((a, b) => {
     // decks.name is ciphertext; preserve the old NOCASE ordering on the plaintext.
     const an = a.name.toLowerCase();

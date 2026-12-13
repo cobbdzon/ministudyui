@@ -131,6 +131,9 @@ export function publish({ quizId, ownerUsername }: { quizId: number; ownerUserna
   const { userId } = scope.current();
   const snap = currentSnapshot(quizId);
   if (!snap.questions.length) throw new AppError('VALIDATION', 'A quiz needs at least one question before it can be shared');
+  if (snap.questions.length > library.MAX_QUESTIONS_PER_QUIZ) {
+    throw new AppError('VALIDATION', `a quiz can hold at most ${library.MAX_QUESTIONS_PER_QUIZ} questions`);
+  }
   const existing = store.getOn<{ id: number }>(d,
     'SELECT id FROM shared_quizzes WHERE owner_user_id=? AND source_quiz_id=?', [userId, quizId]);
   const hash = fingerprint(snap.title, snap.description, snap.shuffle, snap.questions);

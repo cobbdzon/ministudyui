@@ -216,6 +216,26 @@ describe('decks, cards and quizzes', () => {
     expect(without.json.questions[0].answer).toBeUndefined();
   });
 
+  it('caps a quiz at 200 questions in total', async () => {
+    const mk = (n: number) => ({ type: 'mcq', prompt: 'P?', choices: [{ id: 'a', text: 'A' }, { id: 'b', text: 'B' }], correct: 'a' });
+    const created = await call('/api/quizzes', {
+      method: 'POST', body: { title: 'Cap', questions: Array.from({ length: 100 }, () => mk(0)) },
+    });
+    expect(created.res.status).toBe(200);
+    const id = created.json.id;
+    const more = await call(`/api/quizzes/${id}/questions`, {
+      method: 'POST', body: { questions: Array.from({ length: 100 }, () => mk(0)) },
+    });
+    expect(more.res.status).toBe(200);
+    const over = await call(`/api/quizzes/${id}/questions`, {
+      method: 'POST', body: { questions: [mk(0)] },
+    });
+    expect(over.res.status).toBe(400);
+    expect(over.json.message).toContain('at most 200 questions');
+    const got = await call(`/api/quizzes/${id}`);
+    expect(got.json.questions).toHaveLength(200);
+  });
+
   it('creates a shuffled quiz and toggles shuffle with PATCH', async () => {
     const created = await call('/api/quizzes', {
       method: 'POST',
@@ -282,6 +302,24 @@ describe('attempts, grading and stats', () => {
     expect((await call(`/api/attempts/${attemptId}`)).json.attempt.status).toBe('graded');
   });
 
+  it('a re-submit decrypts no graded questions and keeps the score', async () => {
+    const quiz = await seedQuiz();
+    const started = await call('/api/attempts', { method: 'POST', body: { quiz_id: quiz.id } });
+    const attemptId = started.json.id;
+    const questions = (await call(`/api/quizzes/${quiz.id}`)).json.questions;
+    await call(`/api/attempts/${attemptId}/answers/${questions[0].id}`, { method: 'PATCH', body: { response: 'b' } });
+    await call(`/api/attempts/${attemptId}/answers/${questions[1].id}`, { method: 'PATCH', body: { response: 'x' } });
+    await call(`/api/attempts/${attemptId}/submit`, { method: 'POST' });
+    const graded = await call('/api/grading/pending');
+    await call(`/api/grading/${graded.json.answers[0].answer_id}`, { method: 'POST', body: { points: 1, feedback: 'ok' } });
+    // Corrupt every graded question's ciphertext: a second submit must not
+    // need to decrypt any of them.
+    store.run('UPDATE questions SET prompt=? WHERE quiz_id=?', ['not-sealed', quiz.id]);
+    const again = await call(`/api/attempts/${attemptId}/submit`, { method: 'POST' });
+    expect(again.res.status).toBe(200);
+    expect(again.json.attempt).toMatchObject({ status: 'graded', score: 2 });
+  });
+
   it('serves one stable, shuffled question order for an attempt', async () => {
     const originalRandom = Math.random;
     Math.random = () => 0; // deterministic Fisher-Yates reversal
@@ -332,6 +370,26 @@ describe('attempts, grading and stats', () => {
   it('treats an empty deck query as no filter', async () => {
     const { res } = await call('/api/stats?deck=');
     expect(res.status).toBe(200);
+  });
+
+  it('caps concurrent event streams per user at four', async () => {
+    const streams: Response[] = [];
+    try {
+      for (let i = 0; i < 4; i += 1) {
+        const res = await app.request('/api/events', { headers: { ...HOST, cookie: COOKIE } });
+        expect(res.status).toBe(200);
+        streams.push(res);
+      }
+      const fifth = await app.request('/api/events', { headers: { ...HOST, cookie: COOKIE } });
+      expect(fifth.status).toBe(429);
+      await streams[0]!.body?.cancel();
+      await new Promise((r) => setTimeout(r, 50));
+      const again = await app.request('/api/events', { headers: { ...HOST, cookie: COOKIE } });
+      expect(again.status).toBe(200);
+      streams.push(again);
+    } finally {
+      for (const s of streams) await s.body?.cancel().catch(() => undefined);
+    }
   });
 
   it('exposes an SSE event stream', async () => {

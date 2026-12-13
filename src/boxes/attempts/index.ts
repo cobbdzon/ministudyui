@@ -121,7 +121,12 @@ export function submit({ attemptId }: AttemptSubmitInput): SubmitResponse {
   const att = store.get<AttemptRow>('SELECT * FROM attempts WHERE id=?', [attemptId]);
   if (!att) throw new AppError('NOT_FOUND', 'attempt not found');
   const answers = store.all<AnswerRow>('SELECT * FROM answers WHERE attempt_id=?', [attemptId]);
-  const questions = store.all<QuestionRow>('SELECT * FROM questions WHERE quiz_id=?', [att.quiz_id]);
+  // Decrypt only questions with a pending answer: a re-submit of a graded
+  // attempt decrypts nothing.
+  const questions = store.all<QuestionRow>(
+    `SELECT * FROM questions WHERE quiz_id=? AND id IN (
+       SELECT question_id FROM answers WHERE attempt_id=? AND grading_status='pending')`,
+    [att.quiz_id, attemptId]);
   const qmap = new Map(questions.map((q) => [q.id, decryptQuestion(q)]));
   let score = 0;
   for (const a of answers) {

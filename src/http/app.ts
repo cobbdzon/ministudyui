@@ -101,6 +101,8 @@ app.use('/api/*', async (c, next) => {
   return next();
 });
 const rateBuckets = new Map<string, { count: number; reset: number }>();
+const streamCounts = new Map<number, number>();
+const MAX_STREAMS_PER_USER = 4;
 const RATE_MAX = 600;
 const RATE_WINDOW = 60_000;
 
@@ -330,8 +332,22 @@ const routes = app
   })
 
   // ---- SSE event stream -----------------------------------------------------
-  .get('/api/events', (c) => streamSSE(c, async (stream) => {
+  .get('/api/events', (c) => {
+    const s = session.fromRequest(c)!;
+    const current = streamCounts.get(s.userId) ?? 0;
+    if (current >= MAX_STREAMS_PER_USER) {
+      return c.json({ code: 'FORBIDDEN', message: 'too many event streams' }, 429);
+    }
+    streamCounts.set(s.userId, current + 1);
+    return streamSSE(c, async (stream) => {
     let closed = false;
+    let released = false;
+    const releaseStream = () => {
+      if (released) return;
+      released = true;
+      const n = (streamCounts.get(s.userId) ?? 1) - 1;
+      if (n <= 0) streamCounts.delete(s.userId); else streamCounts.set(s.userId, n);
+    };
     const sid = getCookie(c, session.COOKIE);
     const unsub = changefeed.subscribe((change) => {
       if (closed) return;
@@ -348,12 +364,14 @@ const routes = app
       const user = s ? auth.getUserById(s.userId) : null;
       const fresh = s ? auth.passphraseEpoch(s.userId) : null;
       if (!s || !user || user.disabled_at || s.epoch !== fresh) {
-        closed = true; clearInterval(beat); clearInterval(revoke); unsub();
+        closed = true; clearInterval(beat); clearInterval(revoke); unsub(); releaseStream();
       }
     }, 1000);
-    stream.onAbort(() => { closed = true; clearInterval(beat); clearInterval(revoke); unsub(); });
+    stream.onAbort(() => { closed = true; clearInterval(beat); clearInterval(revoke); unsub(); releaseStream(); });
     while (!closed) await stream.sleep(1000);
-  }))
+    releaseStream();
+    });
+  })
   // decks
   .get('/api/decks', (c) => c.json({ decks: study.deckSummaries() }))
   .post('/api/decks', v('json', S.DeckCreateSchema), (c) =>
