@@ -279,34 +279,6 @@ function pruneOAuth(d: Database): void {
        AND created_at < strftime('%Y-%m-%dT%H:%M:%fZ','now','-30 days')`);
 }
 
-function subkeyBlob(keys: OAuthKeys): Uint8Array {
-  const blob = new Uint8Array(64);
-  blob.set(keys.enc, 0);
-  blob.set(keys.idx, 32);
-  return blob;
-}
-
-function sealBlob(secret: Uint8Array, info: string, aad: string, blob: Uint8Array): { wrap: string; salt: string } {
-  const salt = vault.randomBytes(16);
-  let kek: Uint8Array | null = null;
-  try {
-    kek = vault.hkdfSha256(secret, salt, Buffer.from(info, 'utf8'), 32);
-    return { wrap: vault.sealRaw(kek, aad, blob), salt: Buffer.from(salt).toString('base64') };
-  } finally {
-    vault.zero(kek); vault.zero(salt);
-  }
-}
-
-function openBlob(secret: Uint8Array, saltB64: string, info: string, aad: string, wrap: string): Uint8Array | null {
-  let kek: Uint8Array | null = null;
-  try {
-    kek = vault.hkdfSha256(secret, Buffer.from(saltB64, 'base64'), Buffer.from(info, 'utf8'), 32);
-    return vault.openRaw(kek, aad, wrap);
-  } finally {
-    vault.zero(kek);
-  }
-}
-
 export function revokeGrantFamily(d: Database, grantId: number, now: string): void {
   store.runOn(d, 'UPDATE oauth_grants SET revoked_at=? WHERE id=? AND revoked_at IS NULL', [now, grantId]);
   store.runOn(d, 'UPDATE oauth_access_tokens SET revoked_at=? WHERE grant_id=? AND revoked_at IS NULL', [now, grantId]);
@@ -334,9 +306,6 @@ export function createOAuthAuthorization(input: {
   const expiresAt = new Date(Date.now() + OAUTH_CODE_TTL_SECONDS * 1000).toISOString();
   const codeObj = newCode();
   const codeId = newTokenId();
-  const pendingSalt = vault.randomBytes(16);
-  let kek: Uint8Array | null = null;
-  let blob: Uint8Array | null = null;
   try {
     return store.txOn(d, () => {
       pruneOAuth(d);
@@ -361,18 +330,16 @@ export function createOAuthAuthorization(input: {
         'INSERT INTO oauth_grants(user_id, client_id, mode, scope, resource) VALUES (?,?,?,?,?)',
         [input.userId, input.clientId, input.mode, normalizeScope(scopes), input.resource]);
       const grantId = Number(g.lastInsertRowid);
-      blob = subkeyBlob(input.keys);
-      kek = vault.hkdfSha256(codeObj.bytes, pendingSalt, Buffer.from('wrap.oauth-code.v1', 'utf8'), 32);
-      const pendingWrap = vault.sealRaw(kek, `wrap.oauth-code.${codeId}`, blob);
+      const pending = vault.sealSubkeys(codeObj.bytes, 'wrap.oauth-code.v1', `wrap.oauth-code.${codeId}`, input.keys);
       store.runOn(d,
         'INSERT INTO oauth_codes(code_id, code_hash, client_id, user_id, grant_id, redirect_uri, code_challenge, scope, mode, resource, pending_wrap, pending_salt, expires_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)',
         [codeId, sha256Hex(codeObj.text), input.clientId, input.userId, grantId,
           input.redirectUri, input.codeChallenge, normalizeScope(scopes), input.mode, input.resource,
-          pendingWrap, Buffer.from(pendingSalt).toString('base64'), expiresAt]);
+          pending.wrap, pending.salt, expiresAt]);
       return { code: codeObj.text, redirectUri: input.redirectUri, grantId, expiresAt };
     });
   } finally {
-    vault.zero(codeObj.bytes); vault.zero(pendingSalt); vault.zero(kek); vault.zero(blob);
+    vault.zero(codeObj.bytes);
   }
 }
 
@@ -421,15 +388,15 @@ export function exchangeOAuthCode(input: {
     if (!verifyPkceS256(input.codeVerifier, row.code_challenge)) { consume(); fail('invalid_grant', 'Invalid authorization code'); return; }
     if (!row.pending_wrap || !row.pending_salt) { consume(); fail('invalid_grant', 'Invalid authorization code'); return; }
     const codeBytes = Buffer.from(input.code, 'base64url');
-    let blob: Uint8Array | null = null;
+    let keys: OAuthKeys | null = null;
     let accessSecret: Uint8Array | null = null;
     let refreshSecret: Uint8Array | null = null;
     try {
-      blob = openBlob(codeBytes, row.pending_salt, 'wrap.oauth-code.v1', `wrap.oauth-code.${row.code_id}`, row.pending_wrap);
-      if (!blob || blob.length !== 64) { consume(); fail('invalid_grant', 'Invalid authorization code'); return; }
+      keys = vault.openSubkeys(codeBytes, row.pending_salt, 'wrap.oauth-code.v1', `wrap.oauth-code.${row.code_id}`, row.pending_wrap);
+      if (!keys) { consume(); fail('invalid_grant', 'Invalid authorization code'); return; }
       const access = newAccessToken();
       accessSecret = access.secret;
-      const sealedAccess = sealBlob(access.secret, 'wrap.oauth-access.v1', `wrap.oauth-access.${grant.id}.${access.tokenId}`, blob);
+      const sealedAccess = vault.sealSubkeys(access.secret, 'wrap.oauth-access.v1', `wrap.oauth-access.${grant.id}.${access.tokenId}`, keys);
       const accessExpires = new Date(Date.now() + OAUTH_ACCESS_TTL_SECONDS * 1000).toISOString();
       store.runOn(d,
         'INSERT INTO oauth_access_tokens(grant_id, token_id, wrap, salt, expires_at) VALUES (?,?,?,?,?)',
@@ -438,7 +405,7 @@ export function exchangeOAuthCode(input: {
       if (parseScope(grant.scope).includes('offline_access')) {
         const refresh = newRefreshToken();
         refreshSecret = refresh.secret;
-        const sealedRefresh = sealBlob(refresh.secret, 'wrap.oauth-refresh.v1', `wrap.oauth-refresh.${grant.id}`, blob);
+        const sealedRefresh = vault.sealSubkeys(refresh.secret, 'wrap.oauth-refresh.v1', `wrap.oauth-refresh.${grant.id}`, keys);
         const refreshExpires = new Date(Date.now() + OAUTH_REFRESH_TTL_SECONDS * 1000).toISOString();
         store.runOn(d,
           'INSERT INTO oauth_refresh_tokens(grant_id, token_hash, expires_at) VALUES (?,?,?)',
@@ -451,7 +418,7 @@ export function exchangeOAuthCode(input: {
       consume();
       outcome = { pair: { accessToken: access.token, refreshToken, expiresIn: OAUTH_ACCESS_TTL_SECONDS, scope: grant.scope, mode: grant.mode } };
     } finally {
-      vault.zero(codeBytes); vault.zero(blob); vault.zero(accessSecret); vault.zero(refreshSecret);
+      vault.zero(codeBytes); vault.zero(keys?.enc); vault.zero(keys?.idx); vault.zero(accessSecret); vault.zero(refreshSecret);
     }
   });
   if (outcome.error) throw outcome.error;
@@ -494,12 +461,12 @@ export function refreshOAuthToken(input: {
       fail('invalid_grant', 'Invalid refresh token'); return;
     }
     const secretBytes = Buffer.from(m[2]!, 'base64url');
-    let blob: Uint8Array | null = null;
+    let keys: OAuthKeys | null = null;
     let accessSecret: Uint8Array | null = null;
     let refreshSecret: Uint8Array | null = null;
     try {
-      blob = openBlob(secretBytes, grant.refresh_salt, 'wrap.oauth-refresh.v1', `wrap.oauth-refresh.${grant.id}`, grant.refresh_wrap);
-      if (!blob || blob.length !== 64) { fail('invalid_grant', 'Invalid refresh token'); return; }
+      keys = vault.openSubkeys(secretBytes, grant.refresh_salt, 'wrap.oauth-refresh.v1', `wrap.oauth-refresh.${grant.id}`, grant.refresh_wrap);
+      if (!keys) { fail('invalid_grant', 'Invalid refresh token'); return; }
       const access = newAccessToken();
       accessSecret = access.secret;
       const refresh = newRefreshToken();
@@ -507,19 +474,19 @@ export function refreshOAuthToken(input: {
       const newHash = sha256Hex(refresh.token);
       revokeGrantFamilyAccessOnly(d, grant.id, now);
       store.runOn(d, 'UPDATE oauth_refresh_tokens SET consumed_at=?, replaced_by=? WHERE id=?', [now, newHash, row.id]);
-      const sealedRefresh = sealBlob(refresh.secret, 'wrap.oauth-refresh.v1', `wrap.oauth-refresh.${grant.id}`, blob);
+      const sealedRefresh = vault.sealSubkeys(refresh.secret, 'wrap.oauth-refresh.v1', `wrap.oauth-refresh.${grant.id}`, keys);
       const refreshExpires = new Date(Date.now() + OAUTH_REFRESH_TTL_SECONDS * 1000).toISOString();
       store.runOn(d, 'INSERT INTO oauth_refresh_tokens(grant_id, token_hash, expires_at) VALUES (?,?,?)',
         [grant.id, newHash, refreshExpires]);
       store.runOn(d, 'UPDATE oauth_grants SET refresh_wrap=?, refresh_salt=?, last_used_at=? WHERE id=?',
         [sealedRefresh.wrap, sealedRefresh.salt, now, grant.id]);
-      const sealedAccess = sealBlob(access.secret, 'wrap.oauth-access.v1', `wrap.oauth-access.${grant.id}.${access.tokenId}`, blob);
+      const sealedAccess = vault.sealSubkeys(access.secret, 'wrap.oauth-access.v1', `wrap.oauth-access.${grant.id}.${access.tokenId}`, keys);
       const accessExpires = new Date(Date.now() + OAUTH_ACCESS_TTL_SECONDS * 1000).toISOString();
       store.runOn(d, 'INSERT INTO oauth_access_tokens(grant_id, token_id, wrap, salt, expires_at) VALUES (?,?,?,?,?)',
         [grant.id, access.tokenId, sealedAccess.wrap, sealedAccess.salt, accessExpires]);
       outcome = { pair: { accessToken: access.token, refreshToken: refresh.token, expiresIn: OAUTH_ACCESS_TTL_SECONDS, scope: grant.scope, mode: grant.mode } };
     } finally {
-      vault.zero(secretBytes); vault.zero(blob); vault.zero(accessSecret); vault.zero(refreshSecret);
+      vault.zero(secretBytes); vault.zero(keys?.enc); vault.zero(keys?.idx); vault.zero(accessSecret); vault.zero(refreshSecret);
     }
   });
   if (outcome.error) throw outcome.error;

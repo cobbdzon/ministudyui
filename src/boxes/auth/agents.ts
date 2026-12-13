@@ -31,27 +31,17 @@ export function createAgentToken(
   const tokenId = Buffer.from(vault.randomBytes(8)).toString('hex');
   const secret = vault.randomBytes(32);
   const secretText = Buffer.from(secret).toString('base64url');
-  const salt = vault.randomBytes(16);
-  const s: vault.WrapSpec = {
-    kind: 'agent', salt, N: 1, r: 1, p: 1, aad: `wrap.agent.${userId}.${tokenId}`,
-  };
-  let kek: Uint8Array | null = null;
-  let blob: Uint8Array | null = null;
   try {
-    kek = vault.hkdfSha256(secret, salt, Buffer.from('wrap.agent.v1', 'utf8'), 32);
-    blob = new Uint8Array(64);
-    blob.set(keys.enc, 0);
-    blob.set(keys.idx, 32);
-    const wrap = vault.sealRaw(kek, s.aad, blob);
+    const { wrap, salt } = vault.sealSubkeys(secret, 'wrap.agent.v1', `wrap.agent.${userId}.${tokenId}`, keys);
     const res = store.runOn(d,
       'INSERT INTO agent_tokens(user_id, token_id, wrap, salt, mode, label) VALUES (?, ?, ?, ?, ?, ?)',
-      [userId, tokenId, wrap, Buffer.from(salt).toString('base64'), mode, label]);
+      [userId, tokenId, wrap, salt, mode, label]);
     return {
       token: `msk_${tokenId}.${secretText}`, tokenId,
       label, mode, createdAt: store.getOn<{ created_at: string }>(d, 'SELECT created_at FROM agent_tokens WHERE id=?', [Number(res.lastInsertRowid)])!.created_at,
     };
   } finally {
-    vault.zero(secret); vault.zero(kek); vault.zero(blob);
+    vault.zero(secret);
   }
 }
 

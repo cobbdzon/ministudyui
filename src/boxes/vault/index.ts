@@ -105,6 +105,41 @@ export function openRaw(key: Uint8Array, aad: string, value: string): Uint8Array
   }
 }
 
+export interface WrappedSubkeys { wrap: string; salt: string }
+
+// The 64-byte subkey blob (enc‖idx) sealed under a key derived from a
+// presented secret. Same layout and info/AAD strings as before.
+export function sealSubkeys(
+  secret: Uint8Array, info: string, aad: string, keys: { enc: Uint8Array; idx: Uint8Array },
+): WrappedSubkeys {
+  const blob = new Uint8Array(64);
+  blob.set(keys.enc, 0);
+  blob.set(keys.idx, 32);
+  const salt = randomBytes(16);
+  let kek: Uint8Array | null = null;
+  try {
+    kek = hkdfSha256(secret, salt, Buffer.from(info, 'utf8'), 32);
+    return { wrap: sealRaw(kek, aad, blob), salt: Buffer.from(salt).toString('base64') };
+  } finally {
+    zero(blob); zero(salt); zero(kek);
+  }
+}
+
+export function openSubkeys(
+  secret: Uint8Array, saltB64: string, info: string, aad: string, wrap: string,
+): { enc: Uint8Array; idx: Uint8Array } | null {
+  let kek: Uint8Array | null = null;
+  let blob: Uint8Array | null = null;
+  try {
+    kek = hkdfSha256(secret, Buffer.from(saltB64, 'base64'), Buffer.from(info, 'utf8'), 32);
+    blob = openRaw(kek, aad, wrap);
+    if (!blob || blob.length !== 64) return null;
+    return { enc: blob.slice(0, 32), idx: blob.slice(32, 64) };
+  } finally {
+    zero(kek); zero(blob);
+  }
+}
+
 function fieldAad(table: string, column: string): string {
   if (!/^[a-z_][a-z0-9_]*$/.test(table) || !/^[a-z_][a-z0-9_]*$/.test(column)) {
     throw new AppError('INTERNAL', 'Invalid encryption context');
