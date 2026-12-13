@@ -10,10 +10,12 @@ import { AppError } from '../errors.js';
 import * as oauth from './oauth.js';
 import { db } from './conn.js';
 import { revokeGrantFamily } from './oauth.js';
+import { appendLifecycle } from './journal.js';
 
 export { open, migrate, close } from './conn.js';
 export * from './oauth.js';
 export * from './agents.js';
+export { appendLifecycle, readLifecycleEvents, journalSeq, replayLifecycle, type LifecycleEvent } from './journal.js';
 
 export interface UserRow {
   id: number; username: string; is_admin: number; recovery_id: string;
@@ -232,6 +234,7 @@ export async function changePassphrase(
     const newSpec = spec('passphrase', newSalt, userId, opts);
     newKek = await vault.deriveKek(newPassphrase, newSpec, opts?.kdfCost);
     const wrapped = vault.wrapDek(dek, newKek, newSpec);
+    appendLifecycle({ type: 'rotate', userId, epoch: Buffer.from(newSalt).toString('base64') });
     store.txOn(d, () => {
       const fresh = store.getOn<UserRow>(d, 'SELECT * FROM users WHERE id=?', [userId]);
       if (!fresh || fresh.disabled_at) throw new AppError('UNAUTHENTICATED', 'Invalid credentials');
@@ -283,6 +286,7 @@ export async function recoverWithKey(
     const passSpec = spec('passphrase', salt, user.id, opts);
     newKek = await vault.deriveKek(newPassphrase, passSpec, opts?.kdfCost);
     const wrapped = vault.wrapDek(dek, newKek, passSpec);
+    appendLifecycle({ type: 'rotate', userId: user.id, epoch: Buffer.from(salt).toString('base64') });
     store.txOn(d, () => {
       const fresh = store.getOn<UserRow>(d, 'SELECT * FROM users WHERE id=?', [user.id]);
       if (!fresh || fresh.disabled_at) throw new AppError('UNAUTHENTICATED', 'Invalid credentials');
@@ -374,6 +378,7 @@ export async function registerWithInvite(
       const user = insertAccountInTx(d, input, prepared);
       store.runOn(d, 'UPDATE invites SET used_by=?, used_at=strftime(\'%Y-%m-%dT%H:%M:%fZ\',\'now\') WHERE id=?',
         [user.id, invite.id]);
+      appendLifecycle({ type: 'use-invite', inviteId: invite.id, userId: user.id });
       return { user, recoveryKey: prepared.recoveryKeyText };
     });
     resetRegisterThrottle(opts?.ip, code);
@@ -410,6 +415,9 @@ function revokeDelegatedInTx(d: Database, userId: number): void {
 
 export function setDisabled(userId: number, disabled: boolean): void {
   const d = db();
+  if (store.getOn<UserRow>(d, 'SELECT * FROM users WHERE id=?', [userId])) {
+    appendLifecycle(disabled ? { type: 'disable', userId } : { type: 'enable', userId });
+  }
   const now = new Date().toISOString();
   store.txOn(d, () => {
     // Bumping session_epoch in the same transaction ends every pre-disable
@@ -430,6 +438,7 @@ export function deleteUser(userId: number): void {
   const d = db();
   const user = store.getOn<UserRow>(d, 'SELECT * FROM users WHERE id=?', [userId]);
   if (!user) throw new AppError('NOT_FOUND', 'User not found');
+  appendLifecycle({ type: 'delete', userId });
   userdb.close(userId);
   store.txOn(d, () => {
     store.runOn(d, 'DELETE FROM agent_tokens WHERE user_id=?', [userId]);

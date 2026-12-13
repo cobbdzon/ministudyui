@@ -24,6 +24,20 @@ export function sharedDbPath(): string {
   return join(dataDir(), 'shared.db');
 }
 
+/**
+ * Append-only lifecycle journal. Lives OUTSIDE the backup set on purpose:
+ * a restore replaces the databases but never this file, so account
+ * deletions, disables and revocations made after a backup stay in force.
+ * Records ids and event types only — no content, no secrets.
+ */
+export function lifecycleJournalPath(): string {
+  return join(dataDir(), 'state', 'lifecycle.jsonl');
+}
+
+export function backupRoot(): string {
+  return join(dataDir(), 'backups');
+}
+
 export function ensureDataDir(): void {
   mkdirSync(join(dataDir(), 'users'), { recursive: true });
 }

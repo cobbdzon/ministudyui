@@ -6,6 +6,7 @@ import * as store from '../store/index.js';
 import * as vault from '../vault/index.js';
 import { AppError } from '../errors.js';
 import { db } from './conn.js';
+import { appendLifecycle } from './journal.js';
 import type { UserRow } from './index.js'; // type-only: erased, no runtime cycle
 
 export const OAUTH_SCOPES = ['ministudy.read', 'ministudy.write', 'offline_access'] as const;
@@ -240,7 +241,11 @@ export function listOAuthClients(): Array<Omit<OAuthClient, 'clientSecretHash'>>
 }
 
 export function deleteOAuthClient(clientId: string): void {
-  const r = store.runOn(db(), 'DELETE FROM oauth_clients WHERE client_id=?', [clientId]);
+  const d = db();
+  if (store.getOn(d, 'SELECT 1 AS one FROM oauth_clients WHERE client_id=?', [clientId])) {
+    appendLifecycle({ type: 'revoke-client', clientId });
+  }
+  const r = store.runOn(d, 'DELETE FROM oauth_clients WHERE client_id=?', [clientId]);
   if (!r.changes) throw new AppError('NOT_FOUND', 'Client not found');
 }
 
@@ -296,6 +301,8 @@ function pruneOAuth(d: Database): void {
 }
 
 export function revokeGrantFamily(d: Database, grantId: number, now: string): void {
+  const grant = store.getOn<OAuthGrantRow>(d, 'SELECT * FROM oauth_grants WHERE id=?', [grantId]);
+  if (grant && !grant.revoked_at) appendLifecycle({ type: 'revoke-grant', grantId, userId: grant.user_id });
   store.runOn(d, 'UPDATE oauth_grants SET revoked_at=? WHERE id=? AND revoked_at IS NULL', [now, grantId]);
   store.runOn(d, 'UPDATE oauth_access_tokens SET revoked_at=? WHERE grant_id=? AND revoked_at IS NULL', [now, grantId]);
 }
@@ -598,6 +605,7 @@ export function revokeOAuthToken(input: { token: string; clientId?: string }): v
       kek = vault.hkdfSha256(secret, Buffer.from(row.salt, 'base64'), Buffer.from('wrap.oauth-access.v1', 'utf8'), 32);
       blob = vault.openRaw(kek, `wrap.oauth-access.${row.grant_id}.${row.token_id}`, row.wrap);
       if (!blob || blob.length !== 64) return;
+      appendLifecycle({ type: 'revoke-token', tokenId: row.token_id, grantId: row.grant_id, userId: grant?.user_id });
       store.runOn(d, 'UPDATE oauth_access_tokens SET revoked_at=? WHERE id=? AND revoked_at IS NULL', [now, row.id]);
     } finally {
       vault.zero(secret); vault.zero(kek); vault.zero(blob);

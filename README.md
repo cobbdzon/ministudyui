@@ -302,13 +302,27 @@ app directly without TLS.
 ### Backups and restore
 
 ```sh
-bun run backup     # VACUUM INTO <DATA_DIR>/backups/<timestamp>/{auth.db,shared.db,users/*.db}
+bun run backup     # VACUUM INTO <DATA_DIR>/backups/<timestamp>/{auth.db,shared.db,users/*.db,manifest.json}
+bun run restore --from <DATA_DIR>/backups/<timestamp>   # offline; server must be stopped
 ```
 
-Schedule it with cron. `BACKUP_KEEP` (default 14) prunes old directories. Restore by
-stopping the server, replacing the files under `DATA_DIR` from a backup directory, and
-restarting; verify with `bun test` afterward. Backups contain ciphertext for content, but
-`auth.db` contains wrapped keys and invite/token metadata — protect the backup files too.
+Schedule `bun run backup` with cron. `BACKUP_KEEP` (default 14) prunes old directories.
+Each backup directory (mode `0700`, files `0600`) carries a `manifest.json` with the
+sha256 of every file, the schema versions, and the lifecycle-journal range it covers;
+if account activity moved during the snapshot the manifest is marked `mixed` and the
+restore refuses it without `--force`.
+
+Account lifecycle events (disables, deletions, passphrase rotations, token and grant
+revocations, invite use, shared unpublishes) are journaled append-only to
+`<DATA_DIR>/state/lifecycle.jsonl` *before* they commit. That file is deliberately
+**not** part of a backup: restoring replaces the databases, then replays the journal
+on top, so accounts deleted or disabled after the snapshot stay deleted or disabled,
+and databases created after the snapshot are removed. Deleted accounts stay deleted —
+that is the point of the journal. To restore: stop the server, run
+`bun run restore --from <backup-dir>`, then start the server again (it replays any
+remaining journal events at boot) and verify with `bun run user list`. Backups contain
+ciphertext for content, but `auth.db` contains wrapped keys and invite/token metadata
+— protect the backup files too.
 
 ### Upgrading
 

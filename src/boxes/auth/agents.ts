@@ -3,6 +3,7 @@ import * as store from '../store/index.js';
 import * as vault from '../vault/index.js';
 import { AppError } from '../errors.js';
 import { db } from './conn.js';
+import { appendLifecycle } from './journal.js';
 import type { OAuthKeys } from './oauth.js';
 import type { UserRow } from './index.js'; // type-only: erased, no runtime cycle
 
@@ -62,7 +63,11 @@ export function listAgentTokens(userId: number): Array<Pick<AgentTokenRow, 'toke
 }
 
 export function revokeAgentToken(userId: number, tokenId: string): void {
-  const r = store.runOn(db(),
+  const d = db();
+  const existing = store.getOn<AgentTokenRow>(d,
+    'SELECT * FROM agent_tokens WHERE user_id=? AND token_id=?', [userId, tokenId]);
+  if (existing && !existing.revoked_at) appendLifecycle({ type: 'revoke-token', userId, tokenId });
+  const r = store.runOn(d,
     'UPDATE agent_tokens SET revoked_at=strftime(\'%Y-%m-%dT%H:%M:%fZ\',\'now\') WHERE user_id=? AND token_id=? AND revoked_at IS NULL',
     [userId, tokenId]);
   if (!r.changes) throw new AppError('NOT_FOUND', 'Token not found');

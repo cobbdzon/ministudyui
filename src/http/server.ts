@@ -8,6 +8,10 @@ auth.open();
 auth.migrate();
 shared.open();
 shared.migrate();
+// Re-apply any lifecycle events recorded after the auth.db snapshot this
+// process booted from (e.g. a manually restored older backup).
+const replayed = auth.replayLifecycle();
+if (replayed > 0) console.log(`lifecycle journal: replayed ${replayed} event(s)`);
 
 Bun.serve({
   fetch: app.fetch,

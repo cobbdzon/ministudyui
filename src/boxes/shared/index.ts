@@ -13,6 +13,7 @@ import * as scope from '../scope/index.js';
 import * as library from '../library/index.js';
 import { sharedDbPath } from '../paths.js';
 import { AppError } from '../errors.js';
+import { appendLifecycle } from '../auth/journal.js';
 import type {
   Bundle, Choice, ImportResult, OkResponse, QuestionAnswer, SharedQuestionDto,
   SharedQuizDetail, SharedQuizSummary, SharedStatus,
@@ -231,11 +232,13 @@ export function unpublish({ id, allowAny = false }: { id: number; allowAny?: boo
   if (!allowAny && row.owner_user_id !== userId) {
     throw new AppError('FORBIDDEN', 'Only the publisher can remove this quiz');
   }
+  appendLifecycle({ type: 'unpublish', sharedId: id, userId: row.owner_user_id });
   store.runOn(d, 'DELETE FROM shared_quizzes WHERE id=?', [id]);
   return { ok: true };
 }
 
 export function deleteAllForUser(userId: number): void {
+  if (countForUser(userId) > 0) appendLifecycle({ type: 'unpublish-user', userId });
   store.runOn(db(), 'DELETE FROM shared_quizzes WHERE owner_user_id=?', [userId]);
 }
 
@@ -245,6 +248,9 @@ export function deleteAllForUser(userId: number): void {
  * reverse, so this cannot live inside the library box).
  */
 export function deleteForSource(userId: number, sourceQuizId: number): void {
+  const existing = store.getOn<{ id: number }>(db(),
+    'SELECT id FROM shared_quizzes WHERE owner_user_id=? AND source_quiz_id=?', [userId, sourceQuizId]);
+  if (existing) appendLifecycle({ type: 'delete-for-source', userId, sourceQuizId });
   store.runOn(db(), 'DELETE FROM shared_quizzes WHERE owner_user_id=? AND source_quiz_id=?', [userId, sourceQuizId]);
 }
 
