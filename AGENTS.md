@@ -136,7 +136,7 @@ docker compose exec ministudy bun run backup   # scripts/ + package.json ship in
 - **Localhost-only defaults do NOT apply in the image:** it bakes in `DATA_DIR=/data`,
   `BIND_HOST=0.0.0.0`, `NODE_ENV=production`. Terminate TLS in front and set
   `PUBLIC_ORIGIN` as you would a bare-metal deployment. Compose service: `ministudy`
-  (build `.`, image `ministudyui:local`), ports `127.0.0.1:${PORT:-3000}:${PORT:-3000}` (loopback publish only; the image keeps `BIND_HOST=0.0.0.0` internally), volume
+  (build `.`, image `ministudyui:local`), ports `${APP_BIND_IP:-127.0.0.1}:${PORT:-3000}:${PORT:-3000}` (loopback publish by default; set `APP_BIND_IP` to the host's LAN IP when the reverse proxy lives on another host — Compose then forces the in-container `BIND_HOST=0.0.0.0` via `environment:`, overriding the `env_file` injection, because the app cannot bind the host's LAN address from its own namespace; `BIND_HOST` stays the app's own bind and is never the publish address), volume
   `./data:/data`, `user: "${PUID:-1000}:${PGID:-1000}"`.
 - **Bind-mount ownership gotcha:** `./data:/data` shadows the image's `chown bun:bun /data`,
   so the host directory must be writable by `PUID:PGID`.
@@ -163,7 +163,8 @@ documents the production-shaped subset intended for Docker; it omits `DATA_DIR` 
 | --- | --- | --- |
 | `DATA_DIR` | `<repo>/data` | Root for `auth.db`, `shared.db` and `users/`. The default resolves from the source tree (`src/boxes/paths.ts`), independent of cwd; a relative value resolves against the process cwd. `/data` in the Docker image. |
 | `PORT` | `3000` | HTTP port. |
-| `BIND_HOST` | `127.0.0.1` | Bind address. Defaults stay localhost-only (`0.0.0.0` is baked into the Docker image — see Docker). |
+| `BIND_HOST` | `127.0.0.1` | App bind address (bare-metal; Docker forces `0.0.0.0` in-container — see Docker). Defaults stay localhost-only. |
+| `APP_BIND_IP` | `127.0.0.1` | Docker only: host address the Compose port is published on. |
 | `PUBLIC_ORIGIN` | unset | e.g. `https://study.example.com`; adds its host to `ALLOWED_HOSTS`, enables `Secure` cookie + HSTS when https. |
 | `ALLOWED_HOSTS` | `127.0.0.1:<PORT>,localhost:<PORT>` + `PUBLIC_ORIGIN` host | Comma-separated Host header allow-list. |
 | `TRUST_PROXY` | unset | Set to `1` to use `X-Forwarded-For` for throttling; the proxy must *append* the address it observed (the last hop is used, client-supplied entries are ignored). |

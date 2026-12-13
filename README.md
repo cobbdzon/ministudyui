@@ -259,15 +259,17 @@ A 401 from any API call shows the auth gate, closes SSE and clears UI state.
 Defaults are localhost-only and safe. To expose the app, terminate TLS at a reverse proxy
 in front of it and set `PUBLIC_ORIGIN` to the external https URL (it must be a valid
 https origin; an invalid one disables OAuth fail-closed). The Docker Compose setup
-publishes the port on host loopback only (`127.0.0.1:${PORT}`) — the container still
-binds `0.0.0.0` internally, so your proxy or tailnet reaches it at `127.0.0.1` on the
-host. Never publish the port on a public interface.
+publishes the port on `${APP_BIND_IP:-127.0.0.1}` (loopback by default) — the container
+still binds `0.0.0.0` internally. If your reverse proxy runs on another host, set
+`APP_BIND_IP` to this host's LAN IP in `.env` so the proxy can reach the published port;
+never publish it on a public interface.
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `DATA_DIR` | `<repo>/data` | Root for `auth.db`, `shared.db` and `users/`. |
 | `PORT` | `3000` | HTTP port. |
-| `BIND_HOST` | `127.0.0.1` | Bind address. |
+| `BIND_HOST` | `127.0.0.1` | App bind address (bare-metal; Docker uses `APP_BIND_IP`). |
+| `APP_BIND_IP` | `127.0.0.1` | Docker only: host address the Compose port is published on. |
 | `PUBLIC_ORIGIN` | unset | External https origin; enables `Secure` + HSTS. |
 | `ALLOWED_HOSTS` | localhost/127.0.0.1 + `PUBLIC_ORIGIN` host | Host allow-list. |
 | `TRUST_PROXY` | unset | `1` = use `X-Forwarded-For` for throttling. The proxy must *append* the address it observed; client-supplied entries are ignored. |
