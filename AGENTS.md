@@ -185,7 +185,10 @@ shared/            types.ts (type-only), schemas.ts (Zod v4 HTTP/import schemas)
 src/boxes/
   paths.ts         all DATA_DIR-derived paths (auth.db, users/<numeric-id>.db, shared.db) + REPO_ROOT
   store/           SQLite helpers, schema.sql (v6), migrations 1..6
-  auth/            auth.db schema + identity, wraps, invites, agent tokens, OAuth, activity log, throttling
+  auth/            auth/index.ts identity, wraps, invites, revocation orchestration,
+                   throttling; auth/conn.ts the auth.db handle + lifecycle;
+                   auth/agents.ts agent tokens + activity log;
+                   auth/oauth.ts pure OAuth helpers + OAuth storage
   vault/           HKDF/HMAC/AES-GCM primitives, field seal/open, DEK wraps, base32
   scope/           AsyncLocalStorage<UserContext>, current()/run(), test fallback
   userdb/          per-user DB registry: lazy open, pragmas, LRU + leases
@@ -202,7 +205,9 @@ src/http/
   app.ts           Hono app: all routes, middleware, security headers, config
   server.ts        ensures DATA_DIR/users/, opens+migrates auth.db + shared.db, Bun.serve
   config.ts        env-driven network/session config
-  session.ts       in-memory sessions (keys live here only)
+  session.ts       in-memory sessions (keys live here only) and the one
+                   session-validity resolver (`fromRequest`/`fromId`)
+  request.ts       shared client-ip and id helpers
   mcp.ts           /mcp bearer-token auth + stateless Streamable HTTP transport
   static.ts        web/ + shared/ + vendor JS, path-traversal guard
   validate.ts      Zod validator wrapper
@@ -257,4 +262,4 @@ migration, shared-library plaintext/import boundary (`test/shared.test.ts`) and 
 sync (`test/shell-menu.test.ts`), plus the original smoke/http/context/schedule/markdown suites.
 (The tracked `test/fixtures/mcp-tools.phase0.json` is no longer referenced by any test; the
 snapshot above is the pinned one.)
-Gate: `bun run typecheck && bun test && bun audit` (verified green: 170 tests / 19 files). No linter configured.
+Gate: `bun run typecheck && bun test && bun audit` (verified green: 183 tests / 19 files). No linter configured.
