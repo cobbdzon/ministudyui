@@ -24,7 +24,7 @@ import { config, oauthIssuerFor } from './config.js';
 import { handleMcp } from './mcp.js';
 import * as oauthHttp from './oauth.js';
 import * as session from './session.js';
-import { requestIp, parseId } from './request.js';
+import { requestIp, parseId, pruneBuckets } from './request.js';
 import type { AttemptRow, AnswerRow, DeckRef } from '../../shared/types.js';
 import * as S from '../../shared/schemas.js';
 
@@ -109,7 +109,7 @@ app.use('/api/*', async (c, next) => {
   const bucket = rateBuckets.get(bucketKey) ?? { count: 0, reset: Date.now() + RATE_WINDOW };
   if (bucket.count >= RATE_MAX) return c.json({ code: 'FORBIDDEN', message: 'rate limit exceeded' }, 429);
   bucket.count++; rateBuckets.set(bucketKey, bucket);
-  if (rateBuckets.size > 1000) rateBuckets.clear();
+  pruneBuckets(rateBuckets, (b) => b.reset <= Date.now());
   if (path.startsWith('/api/admin/') && !user.is_admin) {
     return c.json({ code: 'FORBIDDEN', message: 'admin only' }, 403);
   }

@@ -10,7 +10,7 @@ import * as userdb from '../boxes/userdb/index.js';
 import { registerTools } from '../mcp/tools.js';
 import { OAUTH_SCOPES } from '../boxes/auth/oauth.js';
 import { config, oauthIssuerFor, oauthResourceFor } from './config.js';
-import { requestIp } from './request.js';
+import { requestIp, pruneBuckets } from './request.js';
 
 const TOKEN_RE = /^Bearer (msk|mso)_([0-9a-f]{16})\.([A-Za-z0-9_-]{43})$/;
 const failed = new Map<string, { count: number; until: number }>();
@@ -24,7 +24,7 @@ function throttleBlocked(ip: string): boolean {
 function throttleFail(ip: string): void {
   const count = (failed.get(ip)?.count ?? 0) + 1;
   failed.set(ip, { count, until: Date.now() + Math.min(60_000, BASE_MS * 2 ** (count - 1)) });
-  if (failed.size > 1000) failed.clear();
+  pruneBuckets(failed, (f) => f.until <= Date.now());
 }
 function throttleReset(ip: string): void { failed.delete(ip); }
 

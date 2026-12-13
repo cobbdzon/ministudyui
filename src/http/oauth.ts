@@ -7,7 +7,7 @@ import * as vault from '../boxes/vault/index.js';
 import { AppError } from '../boxes/errors.js';
 import { config, oauthIssuerFor, oauthResourceFor } from './config.js';
 import * as session from './session.js';
-import { requestIp, parseId } from './request.js';
+import { requestIp, parseId, pruneBuckets } from './request.js';
 
 class OAuthHttpError extends Error {
   constructor(
@@ -87,7 +87,7 @@ function recordTokenFailure(key: string): void {
   const e = tokenFails.get(key);
   if (!e || now - e.start >= ob.OAUTH_TOKEN_FAIL_WINDOW_MS) tokenFails.set(key, { start: now, count: 1 });
   else e.count++;
-  if (tokenFails.size > 1000) tokenFails.clear();
+  pruneBuckets(tokenFails, (e) => Date.now() - e.start >= ob.OAUTH_TOKEN_FAIL_WINDOW_MS);
 }
 
 // ---- client auth -------------------------------------------------------------
@@ -380,7 +380,7 @@ export async function registerClient(c: Context): Promise<Response> {
       throw new OAuthHttpError(429, 'temporarily_unavailable', 'Too many registrations', { 'Retry-After': '60' });
     }
     if (rate) rate.count++; else dcrRate.set(ip, { start: now, count: 1 });
-    if (dcrRate.size > 1000) dcrRate.clear();
+    pruneBuckets(dcrRate, (e) => Date.now() - e.start >= ob.OAUTH_DCR_RATE_WINDOW_MS);
     auth.pruneOAuthClients();
     if (auth.countOAuthClients() >= ob.OAUTH_MAX_CLIENTS) {
       throw new OAuthHttpError(503, 'temporarily_unavailable', 'Client registration is temporarily unavailable');
