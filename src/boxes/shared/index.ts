@@ -232,10 +232,6 @@ export function unpublish({ id, allowAny = false }: { id: number; allowAny?: boo
   return { ok: true };
 }
 
-export function unpublishForSource(ownerUserId: number, quizId: number): void {
-  store.runOn(db(), 'DELETE FROM shared_quizzes WHERE owner_user_id=? AND source_quiz_id=?', [ownerUserId, quizId]);
-}
-
 export function deleteAllForUser(userId: number): void {
   store.runOn(db(), 'DELETE FROM shared_quizzes WHERE owner_user_id=?', [userId]);
 }
