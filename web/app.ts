@@ -4,8 +4,13 @@ import type { AdminUser, AuthStatus, AuthUser } from './api.js';
 import { icon } from './icons.js';
 import { escapeHtml } from './math.js';
 import {
-  shellMenu, visibleShellMenu, type ShellMenuAction, type ShellMenuItem, type ShellTheme,
+  shellMenu, visibleShellMenu, type ShellMenuAction, type ShellMenuItem,
 } from './shell-menu.js';
+import {
+  applyTheme as applyThemeState, contrastIssues as themeContrastIssues, currentTheme, getSeed,
+  hasCustomPalette, loadEngine, preferredTheme, resetPalette, setSeed, type Theme,
+} from './theme.js';
+import { CONTRAST_MIN, normalizeHex } from './theme-shared.js';
 import { messages } from './messages.js';
 import { busy, confirmDanger, copyButton, dialog, greeting, relTime, toast, type DialogAction } from './ui.js';
 import type { AppContext, RoutedViewId, ViewId, ViewModule } from './context.js';
@@ -67,6 +72,9 @@ function shell(): void {
         <button class="icon-btn" id="shortcuts" aria-label="Keyboard shortcuts" title="Keyboard shortcuts (?)">
           ${icon('keyboard')}
         </button>
+        <button class="icon-btn" id="accent" aria-label="Accent color" title="Accent color">
+          ${icon('palette')}
+        </button>
         <button class="icon-btn" id="theme-toggle" aria-label="Switch color scheme" title="Switch color scheme">
           <span id="theme-icon">${icon('dark_mode')}</span>
         </button>
@@ -88,16 +96,8 @@ function shell(): void {
 
 /* ---------- Theme ---------- */
 
-type Theme = 'light' | 'dark';
-function preferredTheme(): Theme {
-  const saved = localStorage.getItem('ministudy.theme');
-  if (saved === 'light' || saved === 'dark') return saved;
-  return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
-}
-
 function applyTheme(theme: Theme): void {
-  document.documentElement.setAttribute('data-theme', theme);
-  localStorage.setItem('ministudy.theme', theme);
+  applyThemeState(theme);
   const slot = document.getElementById('theme-icon');
   if (slot) slot.innerHTML = icon(theme === 'dark' ? 'light_mode' : 'dark_mode');
   const btn = document.getElementById('theme-toggle');
@@ -106,7 +106,7 @@ function applyTheme(theme: Theme): void {
     btn.title = `Switch to ${next} theme`;
     btn.setAttribute('aria-label', `Switch to ${next} theme`);
   }
-  document.querySelector('meta[name="theme-color"]')?.setAttribute('content', theme === 'dark' ? '#101414' : '#FAFDFC');
+  syncThemeRows();
 }
 
 /* ---------- Shortcuts ---------- */
@@ -133,11 +133,203 @@ function openShortcuts(): void {
   });
 }
 
-/* ---------- Shell menu (rail popover + mobile sheet) ---------- */
+/* ---------- Accent color ---------- */
 
-function currentTheme(): ShellTheme {
-  return document.documentElement.getAttribute('data-theme') === 'dark' ? 'dark' : 'light';
+const ACCENT_HINT = 'Enter a hex value (the leading # is optional).';
+
+function openAccentDialog(): void {
+  const seed = getSeed();
+  void dialog({
+    title: 'Accent color',
+    body: `
+      <div class="accent">
+        <p class="accent__intro">Pick a seed color and the whole interface recolors from it. It is saved on this device only.</p>
+        <div class="accent__seed-row">
+          <input class="accent__picker" id="accent-picker" type="color" value="${seed}" aria-label="Seed color" disabled>
+          <input class="accent__hex input" id="accent-hex" type="text" value="${seed}" data-autofocus
+            aria-label="Seed hex value" aria-describedby="accent-hint" autocomplete="off" spellcheck="false" disabled>
+        </div>
+        <p class="accent__hint" id="accent-hint">${ACCENT_HINT}</p>
+        <div class="accent__strip" role="img" aria-label="Derived palette preview">
+          <div class="accent__swatch accent__swatch--primary"></div>
+          <div class="accent__swatch accent__swatch--primary-container"></div>
+          <div class="accent__swatch accent__swatch--secondary-container"></div>
+          <div class="accent__swatch accent__swatch--tertiary-container"></div>
+        </div>
+        <div class="accent__note" id="accent-note" hidden>
+          ${icon('warning')}
+          <span id="accent-note-text"></span>
+        </div>
+        <p class="accent__error" id="accent-error" role="alert" hidden></p>
+        <p class="sr-only" id="accent-status" role="status"></p>
+      </div>`,
+    actions: [{ label: 'Done', value: 'done', variant: 'btn--tonal' }],
+    onMount(root) {
+      const picker = root.querySelector<HTMLInputElement>('#accent-picker')!;
+      const hex = root.querySelector<HTMLInputElement>('#accent-hex')!;
+      const hint = root.querySelector<HTMLElement>('#accent-hint')!;
+      const note = root.querySelector<HTMLElement>('#accent-note')!;
+      const noteText = root.querySelector<HTMLElement>('#accent-note-text')!;
+      const errorEl = root.querySelector<HTMLElement>('#accent-error')!;
+      const status = root.querySelector<HTMLElement>('#accent-status')!;
+      const actionsBar = root.querySelector<HTMLElement>('.dialog__actions')!;
+
+      const resetBtn = document.createElement('button');
+      resetBtn.className = 'btn btn--text';
+      resetBtn.type = 'button';
+      resetBtn.textContent = 'Reset to default';
+      resetBtn.disabled = true;
+      actionsBar.classList.add('dialog__actions--split');
+      actionsBar.prepend(resetBtn);
+
+      let persistTimer: ReturnType<typeof setTimeout> | null = null;
+      let raf = 0;
+
+      const updateNote = (): void => {
+        const issues = themeContrastIssues(currentTheme());
+        if (!issues.length) {
+          note.hidden = true;
+          noteText.textContent = '';
+          return;
+        }
+        const worst = issues.reduce((a, b) => (b.ratio < a.ratio ? b : a));
+        noteText.textContent =
+          `Text on ${worst.pair} is ${worst.ratio.toFixed(1)}:1. Use ${CONTRAST_MIN}:1 or more for body text.`;
+        note.hidden = false;
+      };
+
+      const clearHintError = (): void => {
+        hex.removeAttribute('aria-invalid');
+        hint.classList.remove('accent__hint--error');
+        hint.textContent = ACCENT_HINT;
+      };
+
+      const applySeed = async (
+        raw: string,
+        opts: { persist: boolean; commit: boolean; source: 'picker' | 'hex' },
+      ): Promise<void> => {
+        const normalized = normalizeHex(raw);
+        if (!normalized) return;
+        try {
+          await setSeed(normalized, { persist: opts.persist });
+        } catch {
+          return;
+        }
+        if (!root.isConnected) return;
+        if (opts.source !== 'picker') picker.value = normalized;
+        if (opts.source !== 'hex') hex.value = normalized;
+        clearHintError();
+        updateNote();
+        resetBtn.disabled = !hasCustomPalette();
+        if (opts.commit) status.textContent = `Accent color set to ${normalized}.`;
+      };
+
+      const schedulePersist = (normalized: string): void => {
+        if (persistTimer) clearTimeout(persistTimer);
+        persistTimer = setTimeout(() => {
+          persistTimer = null;
+          void applySeed(normalized, { persist: true, commit: true, source: 'hex' });
+        }, 300);
+      };
+
+      picker.addEventListener('input', () => {
+        const value = picker.value;
+        if (raf) cancelAnimationFrame(raf);
+        raf = requestAnimationFrame(() => {
+          raf = 0;
+          void applySeed(value, { persist: false, commit: false, source: 'picker' });
+        });
+      });
+      picker.addEventListener('change', () => {
+        if (raf) {
+          cancelAnimationFrame(raf);
+          raf = 0;
+        }
+        void applySeed(picker.value, { persist: true, commit: true, source: 'picker' });
+      });
+
+      hex.addEventListener('input', () => {
+        const normalized = normalizeHex(hex.value);
+        if (!normalized) {
+          if (persistTimer) {
+            clearTimeout(persistTimer);
+            persistTimer = null;
+          }
+          hex.setAttribute('aria-invalid', 'true');
+          hint.classList.add('accent__hint--error');
+          hint.textContent = 'Enter a 3- or 6-digit hex value.';
+          return;
+        }
+        picker.value = normalized;
+        clearHintError();
+        void applySeed(normalized, { persist: false, commit: false, source: 'hex' });
+        schedulePersist(normalized);
+      });
+      hex.addEventListener('keydown', (event) => {
+        if (event.key !== 'Enter') return;
+        event.preventDefault();
+        const normalized = normalizeHex(hex.value);
+        if (!normalized) return;
+        if (persistTimer) {
+          clearTimeout(persistTimer);
+          persistTimer = null;
+        }
+        void applySeed(normalized, { persist: true, commit: true, source: 'hex' });
+      });
+      hex.addEventListener('blur', () => {
+        const normalized = normalizeHex(hex.value);
+        if (!normalized) return;
+        if (persistTimer) {
+          clearTimeout(persistTimer);
+          persistTimer = null;
+        }
+        void applySeed(normalized, { persist: true, commit: true, source: 'hex' });
+      });
+
+      resetBtn.addEventListener('click', () => {
+        if (persistTimer) {
+          clearTimeout(persistTimer);
+          persistTimer = null;
+        }
+        if (raf) {
+          cancelAnimationFrame(raf);
+          raf = 0;
+        }
+        resetPalette();
+        picker.value = getSeed();
+        hex.value = getSeed();
+        clearHintError();
+        note.hidden = true;
+        noteText.textContent = '';
+        resetBtn.disabled = true;
+        status.textContent = `Accent color reset to ${getSeed()}.`;
+      });
+
+      root.addEventListener('close', () => {
+        if (persistTimer) clearTimeout(persistTimer);
+        if (raf) cancelAnimationFrame(raf);
+      });
+
+      updateNote();
+      loadEngine()
+        .then(() => {
+          if (!root.isConnected) return;
+          picker.disabled = false;
+          hex.disabled = false;
+          resetBtn.disabled = !hasCustomPalette();
+          updateNote();
+          if (document.activeElement === root) hex.focus();
+        })
+        .catch(() => {
+          if (!root.isConnected) return;
+          errorEl.textContent = 'The color engine didn’t load. Reload the page to try again.';
+          errorEl.hidden = false;
+        });
+    },
+  });
 }
+
+/* ---------- Shell menu (rail popover + mobile sheet) ---------- */
 
 function themeAction(): { next: Theme; icon: string; label: string } {
   const current = document.documentElement.getAttribute('data-theme');
@@ -152,6 +344,7 @@ function runShellAction(action: ShellMenuAction): void {
     return;
   }
   if (action === 'import') importView.openImport(ctx);
+  if (action === 'accent') openAccentDialog();
   if (action === 'shortcuts') openShortcuts();
   if (action === 'passphrase') openPassphraseDialog();
   if (action === 'export') void openExportDialog();
@@ -1392,6 +1585,7 @@ document.getElementById('theme-toggle')?.addEventListener('click', () => {
   applyTheme(current === 'dark' ? 'light' : 'dark');
 });
 document.getElementById('shortcuts')?.addEventListener('click', openShortcuts);
+document.getElementById('accent')?.addEventListener('click', openAccentDialog);
 document.getElementById('import')?.addEventListener('click', () => importView.openImport(ctx));
 document.getElementById('lock')?.addEventListener('click', () => { void lockNow(); });
 document.getElementById('more')?.addEventListener('click', openMoreSheet);

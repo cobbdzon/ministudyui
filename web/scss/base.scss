@@ -126,6 +126,7 @@ svg {
   align-items: center;
   gap: var(--space-1);
   height: 100dvh;
+  overflow-y: auto;
   padding: var(--space-4) 0 var(--space-3);
   background: var(--md-sys-color-surface);
   border-right: 1px solid var(--md-sys-color-outline-variant);

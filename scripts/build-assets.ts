@@ -15,3 +15,18 @@ for (const { src, out } of jobs) {
   await Bun.write(path.join(web, out), png);
   console.log(`[assets] ${out}  ${(png.length / 1024).toFixed(1)} KiB`);
 }
+
+const engine = await Bun.build({
+  entrypoints: [path.join(import.meta.dir, 'theme-engine-entry.ts')],
+  target: 'browser',
+  format: 'esm',
+  minify: true,
+});
+if (!engine.success) {
+  for (const log of engine.logs) console.error(log);
+  throw new Error('theme engine build failed');
+}
+const engineOut = engine.outputs[0];
+if (!engineOut) throw new Error('theme engine build failed');
+await Bun.write(path.join(web, 'theme-engine.js'), engineOut);
+console.log(`[assets] theme-engine.js  ${(engineOut.size / 1024).toFixed(1)} KiB`);

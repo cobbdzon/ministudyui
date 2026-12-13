@@ -31,8 +31,25 @@ describe('shared shell menu', () => {
 
   test('the new shell icons exist in the vendored icon set', () => {
     const icons = readFileSync('web/icons.ts', 'utf8');
-    for (const name of ['lock', 'key', 'shield']) {
+    for (const name of ['lock', 'key', 'shield', 'palette', 'warning']) {
       expect(icons).toContain(`"${name}":`);
     }
+  });
+
+  test('accent color lives in the app group with the palette icon', () => {
+    const items = shellMenu('light');
+    const accent = items.find((item) => item.id === 'accent');
+    expect(accent?.group).toBe('app');
+    expect(accent?.icon).toBe('palette');
+    expect(accent?.handler).toBe('accent');
+
+    const appIds = items.filter((item) => item.group === 'app').map((item) => item.id);
+    expect(appIds.indexOf('accent')).toBeLessThan(appIds.indexOf('shortcuts'));
+  });
+
+  test('the rail accent button and its dialog are wired in app.ts', () => {
+    const app = readFileSync('web/app.ts', 'utf8');
+    expect(app).toContain('id="accent"');
+    expect(app).toContain('openAccentDialog');
   });
 });

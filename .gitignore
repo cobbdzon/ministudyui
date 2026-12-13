@@ -5,6 +5,7 @@ node_modules/
 # Build output / generated assets (scss + svg sources are source of truth)
 web/css/
 web/og-image.png
+web/theme-engine.js
 
 # Local data / databases
 data/

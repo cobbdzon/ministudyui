@@ -4,6 +4,7 @@
   "type": "module",
   "scripts": {
     "assets": "bun scripts/build-assets.ts",
+    "tokens": "bun scripts/generate-tokens.ts",
     "start": "bun run assets && bun src/http/server.ts",
     "test": "bun test",
     "audit": "bun audit",
@@ -22,6 +23,7 @@
   },
   "dependencies": {
     "@hono/zod-validator": "^0.9.1",
+    "@material/material-color-utilities": "0.4.0",
     "@modelcontextprotocol/sdk": "^1.32.2",
     "@resvg/resvg-js": "^2.6.2",
     "hono": "^4.13.23",

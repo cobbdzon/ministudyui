@@ -10,6 +10,7 @@ export type ShellMenuAction =
   | 'admin'
   | 'lock'
   | 'import'
+  | 'accent'
   | 'shortcuts'
   | 'theme';
 
@@ -31,6 +32,7 @@ export function shellMenu(theme: ShellTheme): ShellMenuItem[] {
     { id: 'admin', icon: 'shield', label: 'Admin panel', handler: 'admin', group: 'account', adminOnly: true },
     { id: 'lock', icon: 'lock', label: 'Lock', handler: 'lock', group: 'session' },
     { id: 'import', icon: 'upload', label: 'Import from AI', handler: 'import', group: 'app' },
+    { id: 'accent', icon: 'palette', label: 'Accent color', handler: 'accent', group: 'app' },
     { id: 'shortcuts', icon: 'keyboard', label: 'Keyboard shortcuts', handler: 'shortcuts', group: 'app' },
     {
       id: 'theme',

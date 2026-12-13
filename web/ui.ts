@@ -256,7 +256,9 @@ export function dialog({ title, body = '', actions = [], wide = false, onMount }
     });
     if (onMount) onMount(root, close);
     root.showModal();
-    root.querySelector<HTMLElement>('.dialog__body input, .dialog__body textarea, .dialog__body button')?.focus();
+    root.querySelector<HTMLElement>(
+      '[data-autofocus], .dialog__body input, .dialog__body textarea, .dialog__body button',
+    )?.focus();
   });
 }
 
