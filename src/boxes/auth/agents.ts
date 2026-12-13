@@ -20,6 +20,8 @@ export interface CreatedAgentToken {
   token: string; tokenId: string; label: string; mode: 'read' | 'write'; createdAt: string;
 }
 
+export const MAX_AGENT_TOKENS_PER_USER = 20;
+
 // The wrap protects the derived subkeys (equivalent to wrapping the DEK: no
 // data re-encryption is needed when a token is created or revoked).
 export function createAgentToken(
@@ -33,13 +35,21 @@ export function createAgentToken(
   const secretText = Buffer.from(secret).toString('base64url');
   try {
     const { wrap, salt } = vault.sealSubkeys(secret, 'wrap.agent.v1', `wrap.agent.${userId}.${tokenId}`, keys);
-    const res = store.runOn(d,
-      'INSERT INTO agent_tokens(user_id, token_id, wrap, salt, mode, label) VALUES (?, ?, ?, ?, ?, ?)',
-      [userId, tokenId, wrap, salt, mode, label]);
-    return {
-      token: `msk_${tokenId}.${secretText}`, tokenId,
-      label, mode, createdAt: store.getOn<{ created_at: string }>(d, 'SELECT created_at FROM agent_tokens WHERE id=?', [Number(res.lastInsertRowid)])!.created_at,
-    };
+    const createdAt = store.txOn(d, () => {
+      // Age out long-revoked rows first so the cap counts what is kept.
+      store.runOn(d,
+        "DELETE FROM agent_tokens WHERE user_id=? AND revoked_at IS NOT NULL AND revoked_at < strftime('%Y-%m-%dT%H:%M:%fZ','now','-90 days')",
+        [userId]);
+      const count = store.countOn(d, 'SELECT COUNT(*) AS n FROM agent_tokens WHERE user_id=?', [userId]);
+      if (count >= MAX_AGENT_TOKENS_PER_USER) {
+        throw new AppError('CONFLICT', 'agent token limit reached');
+      }
+      const res = store.runOn(d,
+        'INSERT INTO agent_tokens(user_id, token_id, wrap, salt, mode, label) VALUES (?, ?, ?, ?, ?, ?)',
+        [userId, tokenId, wrap, salt, mode, label]);
+      return store.getOn<{ created_at: string }>(d, 'SELECT created_at FROM agent_tokens WHERE id=?', [Number(res.lastInsertRowid)])!.created_at;
+    });
+    return { token: `msk_${tokenId}.${secretText}`, tokenId, label, mode, createdAt };
   } finally {
     vault.zero(secret);
   }
@@ -143,6 +153,7 @@ interface AgentActivityDbRow {
 }
 
 const ACTIVITY_KEEP = 500;
+const ACTIVITY_USER_MAX = 5000;
 
 export function logAgentActivity(input: AgentActivityInput): void {
   try {
@@ -156,11 +167,18 @@ export function logAgentActivity(input: AgentActivityInput): void {
       store.runOn(d,
         'INSERT INTO agent_activity(user_id, credential_kind, credential_id, label, tool, ok, duration_ms) VALUES (?, ?, ?, ?, ?, ?, ?)',
         [input.userId, kind, credentialId, label, tool, input.ok ? 1 : 0, durationMs]);
+      // Prune per credential so one busy token cannot evict another's
+      // history, with a per-user total as a second bound.
+      store.runOn(d,
+        `DELETE FROM agent_activity WHERE user_id=? AND credential_kind=? AND credential_id=? AND id NOT IN (
+           SELECT id FROM agent_activity WHERE user_id=? AND credential_kind=? AND credential_id=? ORDER BY id DESC LIMIT ?
+         )`,
+        [input.userId, kind, credentialId, input.userId, kind, credentialId, ACTIVITY_KEEP]);
       store.runOn(d,
         `DELETE FROM agent_activity WHERE user_id=? AND id NOT IN (
            SELECT id FROM agent_activity WHERE user_id=? ORDER BY id DESC LIMIT ?
          )`,
-        [input.userId, input.userId, ACTIVITY_KEEP]);
+        [input.userId, input.userId, ACTIVITY_USER_MAX]);
     });
   } catch {
     // Activity logging is best effort; it must never fail a tool call.

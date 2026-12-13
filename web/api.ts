@@ -83,7 +83,7 @@ export interface AdminUser {
   disabled_at: string | null; created_at: string;
 }
 export interface AdminInvite {
-  id: number; created_by: number; expires_at: string;
+  id: number; created_by: number | null; expires_at: string;
   used_by: number | null; used_at: string | null; created_at: string;
 }
 export interface InviteResult { ok: true; code: string; expires_at: string }

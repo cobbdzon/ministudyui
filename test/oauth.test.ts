@@ -258,7 +258,7 @@ describe('pure helpers', () => {
 });
 
 describe('migration', () => {
-  test('v1 auth.db upgrades to v3 and agent tokens survive', async () => {
+  test('v1 auth.db upgrades to v4 and agent tokens survive', async () => {
     const dir = mkdtempSync(join(TMP_BASE, 'ms-oauth-v1-'));
     const path = join(dir, 'auth.db');
     const v1 = new Database(path);
@@ -285,7 +285,7 @@ describe('migration', () => {
       auth.close();
       const reopened = new Database(path);
       const ver = (reopened.prepare('PRAGMA user_version').get() as { user_version: number }).user_version;
-      expect(ver).toBe(3);
+      expect(ver).toBe(4);
       const tables = reopened.prepare("SELECT name FROM sqlite_master WHERE type='table'").all() as Array<{ name: string }>;
       for (const t of ['oauth_clients', 'oauth_grants', 'oauth_access_tokens', 'oauth_refresh_tokens', 'oauth_codes', 'agent_activity']) {
         expect(tables.map((x) => x.name)).toContain(t);
@@ -304,7 +304,7 @@ describe('migration', () => {
     }
   });
 
-  test('fresh empty DB migrates straight to v3', () => {
+  test('fresh empty DB migrates straight to v4', () => {
     const dir = mkdtempSync(join(TMP_BASE, 'ms-oauth-fresh-'));
     const path = join(dir, 'auth.db');
     const d0 = new Database(path);
@@ -316,7 +316,7 @@ describe('migration', () => {
       const d = auth.open(path);
       auth.migrate();
       const ver = (d.prepare('PRAGMA user_version').get() as { user_version: number }).user_version;
-      expect(ver).toBe(3);
+      expect(ver).toBe(4);
       expect(auth.countOAuthClients()).toBe(0);
       auth.close();
     } finally {
@@ -359,6 +359,26 @@ describe('clients (box)', () => {
     expect(auth.getOAuthClient(oldManual.clientId)).toBeNull();
     expect(() => auth.deleteOAuthClient(oldManual.clientId)).toThrow();
   });
+});
+
+
+test('dcr budget blocks DCR at its share but manual clients still register', async () => {
+  const dcrBefore = auth.countOAuthClientsBySource('dcr');
+  try {
+    for (let i = dcrBefore; i < 405; i++) makeClient({ clientName: 'dcr-filler', source: 'dcr' });
+    expect(auth.countOAuthClientsBySource('dcr')).toBeGreaterThanOrEqual(400);
+    const res = await app.request('/oauth/register', {
+      method: 'POST',
+      headers: { host: HOST, 'content-type': 'application/json' },
+      body: JSON.stringify({ redirect_uris: ['https://app.example.com/cb'] }),
+    });
+    expect(res.status).toBe(503);
+    const manual = makeClient({ clientName: 'manual-after-dcr-cap' });
+    expect(manual.clientId).toMatch(/^msc_/);
+  } finally {
+    authDb.prepare("DELETE FROM oauth_clients WHERE client_name='dcr-filler'").run();
+    resetOAuthThrottles();
+  }
 });
 
 describe('discovery + 401', () => {
@@ -828,6 +848,36 @@ describe('prefix cross-use + audience', () => {
 });
 
 describe('lifecycle', () => {
+  test('revoke with a forged access-token secret does not revoke', async () => {
+    const u = await makeUser();
+    const client = makeClient();
+    const a = boxAuthorization(u, client.clientId);
+    const pair = auth.exchangeOAuthCode({ code: a.code, clientId: client.clientId, redirectUri: a.redirectUri, codeVerifier: VERIFIER, resource: ORIGIN });
+    const tokenId = pair.accessToken.slice('mso_'.length).split('.')[0]!;
+    auth.revokeOAuthToken({ token: `mso_${tokenId}.${'A'.repeat(43)}` });
+    resetMcpThrottles();
+    expect((await rawMcp(pair.accessToken)).status).toBe(200);
+    auth.revokeOAuthToken({ token: pair.accessToken });
+    resetMcpThrottles();
+    expect((await rawMcp(pair.accessToken)).status).toBe(401);
+  });
+
+  test('a 40-day-old consumed refresh token still revokes its family on reuse', async () => {
+    const u = await makeUser();
+    const client = makeClient();
+    const a = boxAuthorization(u, client.clientId);
+    const pair1 = auth.exchangeOAuthCode({ code: a.code, clientId: client.clientId, redirectUri: a.redirectUri, codeVerifier: VERIFIER, resource: ORIGIN });
+    const rotated = await refreshHttp(pair1.refreshToken!, client.clientId);
+    expect(rotated.status).toBe(200);
+    const pair2 = await rotated.json() as { access_token: string };
+    authDb.prepare("UPDATE oauth_refresh_tokens SET created_at=strftime('%Y-%m-%dT%H:%M:%fZ','now','-40 days') WHERE token_hash=?")
+      .run(auth.sha256Hex(pair1.refreshToken!));
+    const reuse = await refreshHttp(pair1.refreshToken!, client.clientId);
+    expect(reuse.status).toBe(400);
+    resetMcpThrottles();
+    expect((await rawMcp(pair2.access_token)).status).toBe(401);
+  });
+
   test('revoke endpoint (access + refresh), UI grant revoke, grants list safety', async () => {
     const u = await makeUser();
     const client = makeClient();

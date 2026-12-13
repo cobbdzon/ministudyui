@@ -505,6 +505,57 @@ describe('authorization gates', () => {
   });
 });
 
+describe('session caps', () => {
+  it('keeps at most 20 sessions per user, evicting the oldest', async () => {
+    const { user } = await makeUser(`sesscap${rand()}`);
+    const ids: string[] = [];
+    for (let i = 0; i < 21; i += 1) {
+      ids.push(session.create({
+        userId: user.id, username: user.username, isAdmin: false,
+        epoch: auth.passphraseEpoch(user.id)!, keys: scope.devKeys(), db,
+      }));
+    }
+    expect(session.get(ids[0]!, 720)).toBeNull();
+    expect(session.get(ids[20]!, 720)).not.toBeNull();
+    const ok = await call('/api/decks', { cookie: `ms_session=${ids[20]}` });
+    expect(ok.res.status).toBe(200);
+  });
+});
+
+describe('change-passphrase throttling', () => {
+  it('trips the login throttle on repeated wrong current passphrases', async () => {
+    const saved = process.env.AUTH_THROTTLE_BASE_MS;
+    process.env.AUTH_THROTTLE_BASE_MS = '60000';
+    const { user, passphrase } = await makeUser(`cpthrottle${rand()}`);
+    const sessId = session.create({
+      userId: user.id, username: user.username, isAdmin: false,
+      epoch: auth.passphraseEpoch(user.id)!, keys: scope.devKeys(), db,
+    });
+    try {
+      for (let i = 0; i < 3; i += 1) {
+        const bad = await call('/api/auth/change-passphrase', {
+          method: 'POST',
+          body: { current_passphrase: 'definitely wrong passphrase', new_passphrase: 'a brand new passphrase here' },
+          cookie: `ms_session=${sessId}`,
+        });
+        expect(bad.res.status).toBe(401);
+        expect(bad.json.message).toContain('Invalid credentials');
+      }
+      const blocked = await call('/api/auth/change-passphrase', {
+        method: 'POST',
+        body: { current_passphrase: passphrase, new_passphrase: 'a brand new passphrase here' },
+        cookie: `ms_session=${sessId}`,
+      });
+      expect(blocked.res.status).toBe(401);
+      expect(blocked.json.message).toContain('Too many attempts');
+    } finally {
+      if (saved === undefined) delete process.env.AUTH_THROTTLE_BASE_MS; else process.env.AUTH_THROTTLE_BASE_MS = saved;
+      auth.resetAllThrottles();
+      session.destroy(sessId);
+    }
+  }, 30000);
+});
+
 describe('agent tokens over HTTP', () => {
   it('returns the secret once, omits it from lists, and revokes it', async () => {
     const created = await call('/api/agent-tokens', {

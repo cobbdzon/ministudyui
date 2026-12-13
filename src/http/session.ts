@@ -26,10 +26,36 @@ export const COOKIE = 'ms_session';
 
 const sessions = new Map<string, Session>();
 
+export const MAX_SESSIONS_PER_USER = 20;
+const MAX_SESSIONS_GLOBAL = 5000;
+
+function sweepExpired(): void {
+  const ttl = config.sessionTtlMinutes * 60_000;
+  const now = Date.now();
+  for (const [id, s] of [...sessions]) if (now - s.lastUsed > ttl) destroy(id);
+}
+
+function enforceSessionCaps(userId: number): void {
+  sweepExpired();
+  const mine = [...sessions.values()]
+    .filter((s) => s.userId === userId)
+    .sort((a, b) => a.lastUsed - b.lastUsed);
+  while (mine.length >= MAX_SESSIONS_PER_USER) {
+    destroy(mine.shift()!.id);
+  }
+  while (sessions.size >= MAX_SESSIONS_GLOBAL) {
+    let oldest: Session | undefined;
+    for (const s of sessions.values()) if (!oldest || s.lastUsed < oldest.lastUsed) oldest = s;
+    if (!oldest) break;
+    destroy(oldest.id);
+  }
+}
+
 export function create(info: {
   userId: number; username: string; isAdmin: boolean; epoch: string; keys: UserKeys; db: Database;
   sessionEpoch?: number;
 }): string {
+  enforceSessionCaps(info.userId);
   let sessionEpoch = info.sessionEpoch;
   if (sessionEpoch === undefined) {
     try { sessionEpoch = auth.getUserById(info.userId)?.session_epoch ?? 0; } catch { sessionEpoch = 0; }

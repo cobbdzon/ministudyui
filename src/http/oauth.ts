@@ -367,7 +367,10 @@ export async function registerClient(c: Context): Promise<Response> {
     if (rate) rate.count++; else dcrRate.set(ip, { start: now, count: 1 });
     pruneBuckets(dcrRate, (e) => Date.now() - e.start >= ob.OAUTH_DCR_RATE_WINDOW_MS);
     auth.pruneOAuthClients();
-    if (auth.countOAuthClients() >= ob.OAUTH_MAX_CLIENTS) {
+    // DCR may not occupy the whole client table: reserve slots for
+    // operator-provisioned (manual) clients.
+    if (auth.countOAuthClients() >= ob.OAUTH_MAX_CLIENTS ||
+      auth.countOAuthClientsBySource('dcr') >= ob.OAUTH_MAX_DCR_CLIENTS) {
       throw new OAuthHttpError(503, 'temporarily_unavailable', 'Client registration is temporarily unavailable');
     }
     const created = auth.createOAuthClient({

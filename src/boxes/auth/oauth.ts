@@ -15,8 +15,9 @@ export const OAUTH_CODE_TTL_SECONDS = 600;
 export const OAUTH_REFRESH_TTL_SECONDS = 90 * 86400;
 export const OAUTH_CODE_PRUNE_SECONDS = 3600;
 export const OAUTH_TOKEN_PRUNE_SECONDS = 30 * 86400;
-export const OAUTH_DCR_CLIENT_TTL_SECONDS = 30 * 86400;
+export const OAUTH_DCR_CLIENT_TTL_SECONDS = 7 * 86400;
 export const OAUTH_MAX_CLIENTS = 500;
+export const OAUTH_MAX_DCR_CLIENTS = 400;
 // Gemini (web) sends a 1112-char opaque state; no spec limit exists. Keep
 // shared/schemas.ts OAuthConsentSchema in sync.
 export const OAUTH_STATE_MAX_LENGTH = 2048;
@@ -247,11 +248,25 @@ export function countOAuthClients(): number {
   return store.countOn(db(), 'SELECT COUNT(*) AS n FROM oauth_clients');
 }
 
+export function countOAuthClientsBySource(source: 'dcr' | 'manual'): number {
+  return store.countOn(db(), 'SELECT COUNT(*) AS n FROM oauth_clients WHERE source=?', [source]);
+}
+
 export function pruneOAuthClients(): void {
-  store.runOn(db(), `DELETE FROM oauth_clients
+  const d = db();
+  // Revoked grants stop pinning their client once they age out (and no
+  // unexpired refresh token remains to detect reuse against).
+  store.runOn(d, `DELETE FROM oauth_grants
+     WHERE revoked_at IS NOT NULL
+       AND revoked_at < strftime('%Y-%m-%dT%H:%M:%fZ','now','-30 days')
+       AND NOT EXISTS (SELECT 1 FROM oauth_refresh_tokens r
+                        WHERE r.grant_id = oauth_grants.id
+                          AND r.expires_at >= strftime('%Y-%m-%dT%H:%M:%fZ','now'))`);
+  store.runOn(d, `DELETE FROM oauth_clients
      WHERE source = 'dcr'
-       AND created_at < strftime('%Y-%m-%dT%H:%M:%fZ','now','-30 days')
-       AND NOT EXISTS (SELECT 1 FROM oauth_grants g WHERE g.client_id = oauth_clients.client_id)`);
+       AND created_at < strftime('%Y-%m-%dT%H:%M:%fZ','now',?)
+       AND NOT EXISTS (SELECT 1 FROM oauth_grants g WHERE g.client_id = oauth_clients.client_id AND g.revoked_at IS NULL)`,
+    [`-${OAUTH_DCR_CLIENT_TTL_SECONDS} seconds`]);
 }
 
 export function touchOAuthClient(clientId: string): void {
@@ -274,9 +289,10 @@ function pruneOAuth(d: Database): void {
   store.runOn(d, `DELETE FROM oauth_access_tokens
      WHERE (revoked_at IS NOT NULL OR expires_at < strftime('%Y-%m-%dT%H:%M:%fZ','now'))
        AND created_at < strftime('%Y-%m-%dT%H:%M:%fZ','now','-30 days')`);
+  // Retention is by the token's own expiry (+30d buffer), never by age: a
+  // consumed token must survive long enough for reuse to be detected.
   store.runOn(d, `DELETE FROM oauth_refresh_tokens
-     WHERE (consumed_at IS NOT NULL OR expires_at < strftime('%Y-%m-%dT%H:%M:%fZ','now'))
-       AND created_at < strftime('%Y-%m-%dT%H:%M:%fZ','now','-30 days')`);
+     WHERE expires_at < strftime('%Y-%m-%dT%H:%M:%fZ','now','-30 days')`);
 }
 
 export function revokeGrantFamily(d: Database, grantId: number, now: string): void {
@@ -573,7 +589,19 @@ export function revokeOAuthToken(input: { token: string; clientId?: string }): v
     if (!row) return;
     const grant = store.getOn<OAuthGrantRow>(d, 'SELECT * FROM oauth_grants WHERE id=?', [row.grant_id]);
     if (input.clientId && (!grant || grant.client_id !== input.clientId)) return;
-    store.runOn(d, 'UPDATE oauth_access_tokens SET revoked_at=? WHERE id=? AND revoked_at IS NULL', [now, row.id]);
+    // Possession of the id alone must not revoke: the presented secret has
+    // to open the row's wrap (same derivation as unlock) before we act.
+    const secret = Buffer.from(m[2]!, 'base64url');
+    let kek: Uint8Array | null = null;
+    let blob: Uint8Array | null = null;
+    try {
+      kek = vault.hkdfSha256(secret, Buffer.from(row.salt, 'base64'), Buffer.from('wrap.oauth-access.v1', 'utf8'), 32);
+      blob = vault.openRaw(kek, `wrap.oauth-access.${row.grant_id}.${row.token_id}`, row.wrap);
+      if (!blob || blob.length !== 64) return;
+      store.runOn(d, 'UPDATE oauth_access_tokens SET revoked_at=? WHERE id=? AND revoked_at IS NULL', [now, row.id]);
+    } finally {
+      vault.zero(secret); vault.zero(kek); vault.zero(blob);
+    }
     return;
   }
   if (OAUTH_REFRESH_RE.test(token)) {

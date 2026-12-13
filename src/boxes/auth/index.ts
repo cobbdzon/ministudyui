@@ -21,10 +21,10 @@ export interface UserRow {
 }
 export interface WrapRow { wrap: string; salt: string; N: number; r: number; p: number }
 export interface InviteRow {
-  id: number; code_hash: string; created_by: number; expires_at: string;
+  id: number; code_hash: string; created_by: number | null; expires_at: string;
   used_by: number | null; used_at: string | null; created_at: string;
 }
-export interface AuthOptions { kdfCost?: vault.KdfCost }
+export interface AuthOptions { kdfCost?: vault.KdfCost; ip?: string; username?: string }
 export interface Unlocked {
   userId: number; username: string; isAdmin: boolean; keys: vaultSubkeys; epoch: string;
 }
@@ -166,7 +166,7 @@ export async function login(
   const row = store.getOn<UserRow>(d, 'SELECT * FROM users WHERE username = ? COLLATE NOCASE', [username]);
   const fail = () => new AppError('UNAUTHENTICATED', 'Invalid credentials');
   if (passphrase.length > 1024) throw fail();
-  checkThrottle(username, _ip);
+  beginLogin(username, _ip);
   const dummySalt = vault.randomBytes(16);
   let kek: Uint8Array | null = null;
   let dek: Uint8Array | null = null;
@@ -214,6 +214,9 @@ export async function changePassphrase(
   const wrap = store.getOn<WrapRow>(d,
     "SELECT wrap, salt, N, r, p FROM key_wraps WHERE user_id=? AND kind='passphrase'", [userId]);
   if (!wrap) throw new AppError('UNAUTHENTICATED', 'Invalid credentials');
+  // A stolen session must not get unlimited guesses at the current
+  // passphrase: throttle it exactly like a login.
+  if (opts?.username) beginLogin(opts.username, opts.ip);
   let oldKek: Uint8Array | null = null;
   let newKek: Uint8Array | null = null;
   let dek: Uint8Array | null = null;
@@ -221,7 +224,10 @@ export async function changePassphrase(
     const oldSpec = specFromRow('passphrase', wrap, userId, opts);
     oldKek = await vault.deriveKek(currentPassphrase, oldSpec, opts?.kdfCost);
     dek = vault.unwrapDek(wrap.wrap, oldKek, oldSpec);
-    if (!dek) throw new AppError('UNAUTHENTICATED', 'Invalid credentials');
+    if (!dek) {
+      if (opts?.username) recordFailure(opts.username, opts.ip);
+      throw new AppError('UNAUTHENTICATED', 'Invalid credentials');
+    }
     const newSalt = vault.randomBytes(16);
     const newSpec = spec('passphrase', newSalt, userId, opts);
     newKek = await vault.deriveKek(newPassphrase, newSpec, opts?.kdfCost);
@@ -237,6 +243,7 @@ export async function changePassphrase(
       if (!res.changes) throw new AppError('CONFLICT', 'Passphrase changed; try again');
       revokeDelegatedInTx(d, userId);
     });
+    if (opts?.username) resetThrottle(opts.username, opts.ip);
   } finally {
     vault.zero(oldKek); vault.zero(newKek); vault.zero(dek);
   }
@@ -315,11 +322,23 @@ function inviteHash(code: string): string {
 function validInvite(d: Database, code: string): InviteRow {
   const hash = inviteHash(code);
   const invite = store.getOn<InviteRow>(d, 'SELECT * FROM invites WHERE code_hash=?', [hash]);
+  // An invite dies with its creator: deleted (FK sets NULL) or disabled
+  // creators leave invites unusable. Looked up before the compare so the
+  // failure stays uniform.
+  let creatorInvalid = false;
+  if (invite) {
+    if (invite.created_by === null) {
+      creatorInvalid = true;
+    } else {
+      const creator = store.getOn<UserRow>(d, 'SELECT * FROM users WHERE id=?', [invite.created_by]);
+      creatorInvalid = !creator || !!creator.disabled_at;
+    }
+  }
   // Compare the hash in constant time; do comparable work on a miss so the
   // existence of a hash is not observable through timing.
   const stored = invite ? Buffer.from(invite.code_hash, 'hex') : Buffer.alloc(32);
   const matched = vault.constantTimeEqual(Buffer.from(hash, 'hex'), stored);
-  if (!invite || !matched || invite.used_at || invite.used_by ||
+  if (!invite || !matched || creatorInvalid || invite.used_at || invite.used_by ||
     new Date(invite.expires_at).getTime() <= Date.now()) {
     throw new AppError('VALIDATION', 'Invite is invalid, used or expired', 'invite');
   }
@@ -338,23 +357,31 @@ export async function registerWithInvite(
   checkUsername(username);
   checkPassphrase(passphrase);
   const d = db();
-  // Validate the invite BEFORE the two expensive scrypt calls: an unauthenticated
-  // caller must not be able to burn KDF work with random invite codes.
-  validInvite(d, code);
-  if (usernameTaken(username)) {
-    throw new AppError('VALIDATION', 'username is taken', 'username');
+  checkRegisterThrottle(opts?.ip, code);
+  try {
+    // Validate the invite BEFORE the two expensive scrypt calls: an unauthenticated
+    // caller must not be able to burn KDF work with random invite codes.
+    validInvite(d, code);
+    if (usernameTaken(username)) {
+      throw new AppError('VALIDATION', 'username is taken', 'username');
+    }
+    const input: CreateInput = { username, passphrase, admin: false, kdfCost: opts?.kdfCost };
+    const prepared = await prepareAccount(input, nextUserId(d));
+    const result = store.txOn(d, () => {
+      const invite = validInvite(d, code); // recheck inside the transaction (single-use)
+      if (usernameTaken(username)) throw new AppError('VALIDATION', 'username is taken', 'username');
+      userdb.quarantine(prepared.userId);
+      const user = insertAccountInTx(d, input, prepared);
+      store.runOn(d, 'UPDATE invites SET used_by=?, used_at=strftime(\'%Y-%m-%dT%H:%M:%fZ\',\'now\') WHERE id=?',
+        [user.id, invite.id]);
+      return { user, recoveryKey: prepared.recoveryKeyText };
+    });
+    resetRegisterThrottle(opts?.ip, code);
+    return result;
+  } catch (e) {
+    recordRegisterFailure(opts?.ip, code);
+    throw e;
   }
-  const input: CreateInput = { username, passphrase, admin: false, kdfCost: opts?.kdfCost };
-  const prepared = await prepareAccount(input, nextUserId(d));
-  return store.txOn(d, () => {
-    const invite = validInvite(d, code); // recheck inside the transaction (single-use)
-    if (usernameTaken(username)) throw new AppError('VALIDATION', 'username is taken', 'username');
-    userdb.quarantine(prepared.userId);
-    const user = insertAccountInTx(d, input, prepared);
-    store.runOn(d, 'UPDATE invites SET used_by=?, used_at=strftime(\'%Y-%m-%dT%H:%M:%fZ\',\'now\') WHERE id=?',
-      [user.id, invite.id]);
-    return { user, recoveryKey: prepared.recoveryKeyText };
-  });
 }
 
 export function listUsers(): Array<Omit<UserRow, 'recovery_id'>> {
@@ -415,36 +442,96 @@ export function deleteUser(userId: number): void {
   }
 }
 
-// ---- Login throttling (per username and per IP, in memory) ------------------
+// ---- Login throttling (per IP+username pair, plus an address-wide bucket) --
+// The pair bucket is keyed by address AND username: one source cannot lock a
+// victim out everywhere, and rotating usernames from one address still trips
+// the address bucket. In-memory only.
 
 interface Throttle { count: number; until: number }
-const userFails = new Map<string, Throttle>();
+const pairFails = new Map<string, Throttle>();
 const ipFails = new Map<string, Throttle>();
+const regFails = new Map<string, Throttle>();
 const BASE_MS = (): number => Math.max(1, Number(process.env.AUTH_THROTTLE_BASE_MS || 1000));
+const THROTTLE_MAP_MAX = 10_000;
+const THROTTLE_AFTER = 3;
+
+function pairKey(username: string, ip?: string): string {
+  const user = username.toLowerCase();
+  return ip ? `${ip.toLowerCase()}|${user}` : user;
+}
+
+function pruneThrottleMap(map: Map<string, Throttle>): void {
+  const now = Date.now();
+  for (const [key, t] of map) if (t.until <= now) map.delete(key);
+  while (map.size > THROTTLE_MAP_MAX) {
+    let oldestKey: string | undefined;
+    let oldestUntil = Infinity;
+    for (const [key, t] of map) if (t.until < oldestUntil) { oldestUntil = t.until; oldestKey = key; }
+    if (oldestKey === undefined) break;
+    map.delete(oldestKey);
+  }
+}
 
 function bump(map: Map<string, Throttle>, key: string | undefined): void {
   if (!key) return;
   key = key.toLowerCase();
+  pruneThrottleMap(map);
   const cur = map.get(key);
   const count = (cur?.count ?? 0) + 1;
   const delay = Math.min(60_000, BASE_MS() * 2 ** (count - 1));
   map.set(key, { count, until: Date.now() + delay });
+  pruneThrottleMap(map);
 }
 
-const THROTTLE_AFTER = 3;
+function isBlocked(t?: Throttle): boolean {
+  return !!t && t.count >= THROTTLE_AFTER && t.until > Date.now();
+}
+
+/**
+ * Reserve one login attempt before any KDF work. Check-and-increment is
+ * synchronous, so concurrent attempts cannot all pass the gate before the
+ * first failure lands. The pair entry is bumped here; failures after this
+ * point only bump the address-wide bucket.
+ */
+export function beginLogin(username: string, ip?: string): void {
+  if (isBlocked(pairFails.get(pairKey(username, ip))) || (ip ? isBlocked(ipFails.get(ip.toLowerCase())) : false)) {
+    throw new AppError('UNAUTHENTICATED', 'Too many attempts; try again later');
+  }
+  bump(pairFails, pairKey(username, ip));
+}
 
 function checkThrottle(username: string, ip?: string): void {
-  const blocked = (t?: Throttle) => !!t && t.count >= THROTTLE_AFTER && t.until > Date.now();
-  if (blocked(userFails.get(username.toLowerCase())) || blocked(ip ? ipFails.get(ip.toLowerCase()) : undefined)) {
+  if (isBlocked(pairFails.get(pairKey(username, ip))) || (ip ? isBlocked(ipFails.get(ip.toLowerCase())) : false)) {
     throw new AppError('UNAUTHENTICATED', 'Too many attempts; try again later');
   }
 }
 
-function recordFailure(username: string, ip?: string): void { bump(userFails, username); bump(ipFails, ip); }
+function recordFailure(_username: string, ip?: string): void { bump(ipFails, ip); }
 function resetThrottle(username: string, ip?: string): void {
-  userFails.delete(username.toLowerCase()); if (ip) ipFails.delete(ip.toLowerCase());
+  // Only the pair entry resets on success; the address-wide bucket decays on
+  // its own so spraying other accounts from one address stays throttled.
+  pairFails.delete(pairKey(username, ip));
 }
-export function resetAllThrottles(): void { userFails.clear(); ipFails.clear(); }
+export function resetAllThrottles(): void { pairFails.clear(); ipFails.clear(); regFails.clear(); }
 export function throttleDelayMs(username: string, ip?: string): number {
-  return Math.max(0, (userFails.get(username.toLowerCase())?.until ?? 0) - Date.now(), (ip ? ipFails.get(ip.toLowerCase())?.until ?? 0 : 0) - Date.now());
+  return Math.max(
+    0,
+    (pairFails.get(pairKey(username, ip))?.until ?? 0) - Date.now(),
+    (ip ? ipFails.get(ip.toLowerCase())?.until ?? 0 : 0) - Date.now(),
+  );
+}
+
+function regKey(ip: string, code: string): string {
+  return `reg|${ip.toLowerCase()}|${inviteHash(code).slice(0, 12)}`;
+}
+function checkRegisterThrottle(ip: string | undefined, code: string): void {
+  if (ip && isBlocked(regFails.get(regKey(ip, code)))) {
+    throw new AppError('UNAUTHENTICATED', 'Too many attempts; try again later');
+  }
+}
+function recordRegisterFailure(ip: string | undefined, code: string): void {
+  if (ip) bump(regFails, regKey(ip, code));
+}
+function resetRegisterThrottle(ip: string | undefined, code: string): void {
+  if (ip) regFails.delete(regKey(ip, code));
 }

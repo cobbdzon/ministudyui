@@ -235,14 +235,16 @@ const routes = app
   })
   .post('/api/auth/register', v('json', S.RegisterSchema), async (c) => {
     const b = c.req.valid('json');
-    const result = await auth.registerWithInvite(b.invite_code, b.username, b.passphrase);
+    const result = await auth.registerWithInvite(b.invite_code, b.username, b.passphrase, { ip: requestIp(c) });
     return c.json({ ok: true as const, user: { username: result.user.username, is_admin: false } });
   })
   .post('/api/auth/change-passphrase', v('json', S.ChangePassphraseSchema), async (c) => {
     const s = session.fromRequest(c);
     if (!s) throw new AppError('UNAUTHENTICATED', 'Authentication required');
     const b = c.req.valid('json');
-    await auth.changePassphrase(s.userId, b.current_passphrase, b.new_passphrase);
+    await auth.changePassphrase(s.userId, b.current_passphrase, b.new_passphrase, {
+      username: s.username, ip: requestIp(c),
+    });
     // Old credentials must not outlive the rotation — including a stolen copy of
     // this very cookie: copy the keys, drop every session, then mint a new one
     // with a fresh id for the caller.

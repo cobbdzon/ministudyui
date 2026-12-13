@@ -96,6 +96,40 @@ describe('auth box', () => {
     expect((await auth.login('carol', 'correct horse battery staple', '10.0.0.1', COST)).userId).toBeGreaterThan(0);
   });
 
+  test('pair throttling: failures from one IP do not lock the user out elsewhere, and the address bucket survives a success', async () => {
+    process.env.AUTH_THROTTLE_BASE_MS = '60000';
+    await makeUser('pairvictim');
+    await makeUser('pairattacker');
+    for (let i = 0; i < 3; i += 1) {
+      await expect(auth.login('pairvictim', 'wrong passphrase', '10.7.0.3', COST)).rejects.toThrow(/Invalid credentials/);
+    }
+    // Same pair is blocked…
+    await expect(auth.login('pairvictim', 'correct horse battery staple', '10.7.0.3', COST)).rejects.toThrow(/Too many attempts/);
+    // …but a different address for the same user is not.
+    expect((await auth.login('pairvictim', 'correct horse battery staple', '10.7.0.4', COST)).username).toBe('pairvictim');
+    // A success from a spraying address does not clear its address bucket:
+    // two guesses, the attacker's own successful login, one more guess —
+    // and the address is now throttled for everyone.
+    for (let i = 0; i < 2; i += 1) {
+      await expect(auth.login('pairvictim', 'wrong passphrase', '10.7.0.1', COST)).rejects.toThrow(/Invalid credentials/);
+    }
+    expect((await auth.login('pairattacker', 'correct horse battery staple', '10.7.0.1', COST)).username).toBe('pairattacker');
+    await expect(auth.login('pairvictim', 'wrong passphrase', '10.7.0.1', COST)).rejects.toThrow(/Invalid credentials/);
+    await expect(auth.login('thirdparty', 'wrong passphrase', '10.7.0.1', COST)).rejects.toThrow(/Too many attempts/);
+  });
+
+  test('concurrent logins reserve their attempt before the KDF', async () => {
+    process.env.AUTH_THROTTLE_BASE_MS = '60000';
+    await makeUser('raceuser');
+    const results = await Promise.allSettled(
+      Array.from({ length: 10 }, () => auth.login('raceuser', 'wrong passphrase', '10.8.0.1', COST)),
+    );
+    const invalid = results.filter((r) => r.status === 'rejected' && /Invalid credentials/.test(String((r as PromiseRejectedResult).reason?.message ?? '')));
+    const throttled = results.filter((r) => r.status === 'rejected' && /Too many attempts/.test(String((r as PromiseRejectedResult).reason?.message ?? '')));
+    expect(invalid).toHaveLength(3);
+    expect(throttled).toHaveLength(7);
+  });
+
   test('passphrase change and recovery-key reset keep the same keys', async () => {
     const { user, recoveryKey } = await makeUser('dave');
     const before = (await auth.login('dave', 'correct horse battery staple', undefined, COST)).keys;
@@ -139,6 +173,17 @@ describe('auth box', () => {
     const expired = await auth.createInvite(admin.id, -1);
     await expect(auth.registerWithInvite(expired.code, 'fred', 'another long passphrase', COST))
       .rejects.toThrow(/Invite/);
+  });
+
+  test('invites from a disabled or deleted creator are rejected', async () => {
+    const { user: creator } = await makeUser('invcreator');
+    const { code } = await auth.createInvite(creator.id, 3600);
+    auth.disableUser(creator.id);
+    await expect(auth.registerWithInvite(code, 'hopefulone', 'long passphrase here', COST)).rejects.toThrow(/Invite/);
+    auth.enableUser(creator.id);
+    const second = await auth.createInvite(creator.id, 3600);
+    auth.deleteUser(creator.id);
+    await expect(auth.registerWithInvite(second.code, 'hopefultwo', 'long passphrase here', COST)).rejects.toThrow(/Invite/);
   });
 
   test('disable blocks login and revokes tokens; enable restores login', async () => {
@@ -259,6 +304,24 @@ describe('agent tokens', () => {
     expect(() => auth.unlockWithAgentToken(created.token)).toThrow(/Invalid token/);
   });
 
+  test('agent token cap counts active and revoked rows; old revoked rows age out', async () => {
+    const { user } = await makeUser('tokcap');
+    const session = await auth.login('tokcap', 'correct horse battery staple', undefined, COST);
+    const created: Array<{ tokenId: string }> = [];
+    for (let i = 0; i < 20; i += 1) created.push(auth.createAgentToken(user.id, `t${i}`, 'read', session.keys));
+    expect(() => auth.createAgentToken(user.id, 'one-too-many', 'read', session.keys)).toThrow(/limit reached/);
+    for (const t of created) auth.revokeAgentToken(user.id, t.tokenId);
+    // Still capped while the revoked rows are fresh…
+    expect(() => auth.createAgentToken(user.id, 'still-too-many', 'read', session.keys)).toThrow(/limit reached/);
+    // …until they age past the retention window.
+    const raw = new Database(join(tmp, 'auth.db'));
+    try {
+      raw.prepare("UPDATE agent_tokens SET revoked_at=strftime('%Y-%m-%dT%H:%M:%fZ','now','-91 days') WHERE user_id=?").run(user.id);
+    } finally { raw.close(); }
+    expect(auth.createAgentToken(user.id, 'aged-out', 'read', session.keys).token).toMatch(/^msk_/);
+    expect(auth.listAgentTokens(user.id)).toHaveLength(1);
+  });
+
   test('unlock carries the token label for the activity log', async () => {
     const { user } = await makeUser('labelled');
     const session = await auth.login('labelled', 'correct horse battery staple', undefined, COST);
@@ -306,6 +369,19 @@ describe('agent activity log', () => {
     auth.clearAgentActivity(a.id);
     expect(auth.listAgentActivity(a.id)).toEqual([]);
     expect(auth.listAgentActivity(b.id)).toHaveLength(1);
+  });
+
+  test('prunes activity per credential so one token cannot evict another', async () => {
+    const { user } = await makeUser('actcred');
+    auth.logAgentActivity({ userId: user.id, credentialKind: 'token', credentialId: 'cred-b', label: 'B', tool: 'deck_list', ok: true, durationMs: 1 });
+    for (let i = 0; i < 505; i += 1) {
+      auth.logAgentActivity({ userId: user.id, credentialKind: 'token', credentialId: 'cred-a', label: 'A', tool: 'deck_list', ok: true, durationMs: 1 });
+    }
+    const raw = new Database(join(tmp, 'auth.db'), { readonly: true });
+    try {
+      const row = raw.prepare('SELECT COUNT(*) AS n FROM agent_activity WHERE user_id=? AND credential_id=?').get(user.id, 'cred-b') as { n: number };
+      expect(row.n).toBe(1);
+    } finally { raw.close(); }
   });
 
   test('sanitizes bad tool names and caps rows at 500 per user', async () => {
