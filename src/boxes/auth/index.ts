@@ -1,7 +1,6 @@
 // Auth domain box. Owns auth.db, identities, wraps, invites and agent tokens.
 // Pure domain logic: no HTTP, no sessions, no study data, no unwrapped keys on disk.
 import { Database } from 'bun:sqlite';
-import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -103,12 +102,8 @@ function specFromRow(kind: vault.WrapKind, row: WrapRow, userId: number, opts?: 
   };
 }
 
-function sha256Hex(bytes: Uint8Array): string {
-  return createHash('sha256').update(bytes).digest('hex');
-}
-
 function recoveryIdOf(recoveryKey: Uint8Array): string {
-  return sha256Hex(recoveryKey);
+  return oauth.sha256Hex(recoveryKey);
 }
 
 interface CreateInput {
@@ -303,7 +298,7 @@ export async function createInvite(
 }
 
 function inviteHash(code: string): string {
-  return sha256Hex(Buffer.from(code.trim().toLowerCase(), 'utf8'));
+  return oauth.sha256Hex(Buffer.from(code.trim().toLowerCase(), 'utf8'));
 }
 
 function validInvite(d: Database, code: string): InviteRow {
