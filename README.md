@@ -257,7 +257,11 @@ A 401 from any API call shows the auth gate, closes SSE and clears UI state.
 ## Hosting for others
 
 Defaults are localhost-only and safe. To expose the app, terminate TLS at a reverse proxy
-and set `PUBLIC_ORIGIN` to the external https URL.
+in front of it and set `PUBLIC_ORIGIN` to the external https URL (it must be a valid
+https origin; an invalid one disables OAuth fail-closed). The Docker Compose setup
+publishes the port on host loopback only (`127.0.0.1:${PORT}`) — the container still
+binds `0.0.0.0` internally, so your proxy or tailnet reaches it at `127.0.0.1` on the
+host. Never publish the port on a public interface.
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
@@ -266,7 +270,8 @@ and set `PUBLIC_ORIGIN` to the external https URL.
 | `BIND_HOST` | `127.0.0.1` | Bind address. |
 | `PUBLIC_ORIGIN` | unset | External https origin; enables `Secure` + HSTS. |
 | `ALLOWED_HOSTS` | localhost/127.0.0.1 + `PUBLIC_ORIGIN` host | Host allow-list. |
-| `TRUST_PROXY` | unset | `1` = use `X-Forwarded-For` for throttling (proxy must overwrite it). |
+| `TRUST_PROXY` | unset | `1` = use `X-Forwarded-For` for throttling. The proxy must *append* the address it observed; client-supplied entries are ignored. |
+| `OAUTH_DCR_ENABLED` | on (code) / `0` in `.env.example` | `0` = no dynamic client registration; provision clients with `bun run user oauth-client-create`. |
 | `SESSION_TTL_MINUTES` | `720` | Sliding session idle TTL. |
 | `MAX_USER_DB_MB` | `512` | Per-user DB write cap. |
 | `MAX_SHARED_DB_MB` | `64` | Shared library write cap. |

@@ -55,6 +55,38 @@ beforeEach(() => {
   })}`;
 });
 
+describe('static responses carry security headers', () => {
+  it('puts CSP and nosniff on /, JS, CSS, the SPA fallback and the traversal guard', async () => {
+    for (const path of ['/', '/app.js', '/css/base.css', '/nope.js']) {
+      const res = await app.request(path, { headers: HOST });
+      expect(res.status, path).toBe(200);
+      expect(res.headers.get('content-security-policy'), path).toContain("script-src 'self'");
+      expect(res.headers.get('x-content-type-options'), path).toBe('nosniff');
+      expect(res.headers.get('x-frame-options'), path).toBe('DENY');
+      await res.body?.cancel();
+    }
+    const guard = await app.request('/shared/..%2fpackage.json', { headers: HOST });
+    expect(guard.status).toBe(403);
+    expect(guard.headers.get('x-content-type-options')).toBe('nosniff');
+    expect(guard.headers.get('content-security-policy')).toContain("script-src 'self'");
+  });
+
+  it('derives the secure cookie and allowed origins from the parsed PUBLIC_ORIGIN', () => {
+    const saved = process.env.PUBLIC_ORIGIN;
+    try {
+      process.env.PUBLIC_ORIGIN = '  https://study.example.com  ';
+      const c = loadConfig();
+      expect(c.secureCookie).toBe(true);
+      expect(c.oauthIssuer).toBe('https://study.example.com');
+      expect(c.isAllowedOrigin('https://study.example.com')).toBe(true);
+      expect(c.isAllowedOrigin('http://study.example.com')).toBe(false);
+      expect(c.isAllowedHost('study.example.com')).toBe(true);
+    } finally {
+      if (saved === undefined) delete process.env.PUBLIC_ORIGIN; else process.env.PUBLIC_ORIGIN = saved;
+    }
+  });
+});
+
 describe('security and error envelope', () => {
   it('rejects a foreign host with 403', async () => {
     const res = await app.request('/api/decks', { headers: { host: 'evil.example' } });

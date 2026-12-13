@@ -2,9 +2,6 @@ import { Hono } from 'hono';
 import { HTTPException } from 'hono/http-exception';
 import { streamSSE } from 'hono/streaming';
 import { getCookie, setCookie, deleteCookie } from 'hono/cookie';
-import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
 import { AppError, type ErrorCode } from '../boxes/errors.js';
 import * as library from '../boxes/library/index.js';
 import * as study from '../boxes/study/index.js';
@@ -17,8 +14,8 @@ import * as scope from '../boxes/scope/index.js';
 import * as userdb from '../boxes/userdb/index.js';
 import * as exporter from '../boxes/export/index.js';
 import * as shared from '../boxes/shared/index.js';
-import { REPO_ROOT } from '../boxes/paths.js';
 import { serveStatic } from './static.js';
+import { securityHeaderValues } from './headers.js';
 import { v } from './validate.js';
 import { config, oauthIssuerFor } from './config.js';
 import { handleMcp } from './mcp.js';
@@ -36,22 +33,6 @@ const STATUS: Record<ErrorCode, ErrStatus> = {
   NOT_FOUND: 404, CONFLICT: 409, INTERNAL: 500, ERROR: 500,
 };
 
-// The import map is the only inline script. Hash it at startup so CSP can stay
-// free of 'unsafe-inline' even when the import map changes.
-const importMapHash = (() => {
-  try {
-    const html = readFileSync(join(REPO_ROOT, 'web', 'index.html'), 'utf8');
-    const m = /<script type="importmap">([\s\S]*?)<\/script>/.exec(html);
-    return m ? createHash('sha256').update(m[1]!).digest('base64') : '';
-  } catch { return ''; }
-})();
-const CSP = [
-  "default-src 'self'",
-  `script-src 'self'${importMapHash ? ` 'sha256-${importMapHash}'` : ''}`,
-  "style-src 'self'", "img-src 'self' data:", "font-src 'self'", "connect-src 'self'",
-  "object-src 'none'", "base-uri 'none'", "frame-ancestors 'none'",
-].join('; ');
-
 const app = new Hono();
 
 const OAUTH_ORIGIN_EXEMPT = new Set(['/oauth/token', '/oauth/register', '/oauth/revoke']);
@@ -68,11 +49,7 @@ app.use('*', async (c, next) => {
     !(c.req.method === 'POST' && OAUTH_ORIGIN_EXEMPT.has(reqPath))) {
     return c.json({ code: 'FORBIDDEN', message: 'bad host/origin' }, 403);
   }
-  c.header('Content-Security-Policy', CSP);
-  c.header('X-Content-Type-Options', 'nosniff');
-  c.header('Referrer-Policy', 'no-referrer');
-  c.header('X-Frame-Options', 'DENY');
-  if (config.secureCookie) c.header('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+  for (const [name, value] of Object.entries(securityHeaderValues())) c.header(name, value);
   await next();
 });
 

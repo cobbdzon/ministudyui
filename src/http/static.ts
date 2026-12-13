@@ -3,6 +3,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Context } from 'hono';
 import { config } from './config.js';
+import { withSecurityHeaders } from './headers.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const WEB = path.join(ROOT, 'web');
@@ -39,7 +40,7 @@ export function serveStatic(c: Context): Response {
 function send(candidate: string, spa: boolean, base: string): Response {
   const resolved = path.resolve(candidate);
   if (resolved !== base && !resolved.startsWith(base + path.sep)) {
-    return new Response('Forbidden', { status: 403 }); // path traversal guard
+    return withSecurityHeaders(new Response('Forbidden', { status: 403 })); // path traversal guard
   }
 
   let file = resolved;
@@ -51,25 +52,25 @@ function send(candidate: string, spa: boolean, base: string): Response {
     } else if (spa) {
       file = path.join(WEB, 'index.html');
     } else {
-      return new Response('Not found', { status: 404 });
+      return withSecurityHeaders(new Response('Not found', { status: 404 }));
     }
   }
   // Re-check the final path after the .js -> .ts / SPA fallback.
   if (file !== base && !file.startsWith(base + path.sep)) {
-    return new Response('Forbidden', { status: 403 });
+    return withSecurityHeaders(new Response('Forbidden', { status: 403 }));
   }
 
   const ext = path.extname(file);
   // The mock adapter is a development/demo surface; never serve it on a
   // production origin unless the operator opted in with MOCK_UI=1.
   if (ext === '.ts' && path.basename(file) === 'api.mock.ts' && !config.mockUi) {
-    return new Response('Not found', { status: 404 });
+    return withSecurityHeaders(new Response('Not found', { status: 404 }));
   }
   if (ext === '.ts') {
     const code = new Bun.Transpiler({ loader: 'ts' }).transformSync(readFileSync(file, 'utf8'));
-    return new Response(code, { headers: { 'Content-Type': 'text/javascript' } });
+    return withSecurityHeaders(new Response(code, { headers: { 'Content-Type': 'text/javascript' } }));
   }
-  return new Response(Bun.file(file), {
+  return withSecurityHeaders(new Response(Bun.file(file), {
     headers: { 'Content-Type': MIME[ext] ?? 'application/octet-stream' },
-  });
+  }));
 }
