@@ -8,8 +8,7 @@ import * as vault from '../boxes/vault/index.js';
 import { AppError } from '../boxes/errors.js';
 import { config, oauthIssuerFor, oauthResourceFor } from './config.js';
 import * as session from './session.js';
-
-const COOKIE = 'ms_session';
+import { requestIp, parseId } from './request.js';
 
 class OAuthHttpError extends Error {
   constructor(
@@ -67,14 +66,6 @@ function single(p: URLSearchParams, key: string): string | undefined {
   const all = p.getAll(key);
   if (all.length > 1) throw new OAuthHttpError(400, 'invalid_request', `duplicate ${key}`);
   return all[0];
-}
-
-function clientIp(c: Context): string {
-  if (config.trustProxy) {
-    return c.req.header('x-forwarded-for')?.split(',')[0]?.trim() || 'unknown';
-  }
-  const env = c.env as { requestIP?: (r: Request) => { hostname: string } } | undefined;
-  return env?.requestIP?.(c.req.raw)?.hostname ?? 'unknown';
 }
 
 // ---- throttles ---------------------------------------------------------------
@@ -276,12 +267,7 @@ function issuerFor(c: Context): string | null {
 }
 
 function currentOauthSession(c: Context): session.Session | null {
-  return session.get(getCookie(c, COOKIE), config.sessionTtlMinutes);
-}
-
-function parseIdLocal(raw: string | undefined): number {
-  if (!raw || !/^\d+$/.test(raw)) throw new AppError('NOT_FOUND', 'route not found');
-  return Number(raw);
+  return session.get(getCookie(c, session.COOKIE), config.sessionTtlMinutes);
 }
 
 // ---- discovery ---------------------------------------------------------------
@@ -391,7 +377,7 @@ export async function registerClient(c: Context): Promise<Response> {
       const cleaned = b.client_name.replace(/[\u0000-\u001f\u007f]/g, '').slice(0, 100).trim();
       if (cleaned) clientName = cleaned;
     }
-    const ip = clientIp(c);
+    const ip = requestIp(c);
     const now = Date.now();
     let rate = dcrRate.get(ip);
     if (rate && now - rate.start >= ob.OAUTH_DCR_RATE_WINDOW_MS) { dcrRate.delete(ip); rate = undefined; }
@@ -586,7 +572,7 @@ export function listGrants(c: Context): Response {
 export function revokeGrant(c: Context): Response {
   const s = currentOauthSession(c);
   if (!s) throw new AppError('UNAUTHENTICATED', 'Authentication required');
-  auth.revokeOAuthGrant(s.userId, parseIdLocal(c.req.param('id')));
+  auth.revokeOAuthGrant(s.userId, parseId(c.req.param('id')));
   return c.json({ ok: true as const }, 200, { 'Cache-Control': 'no-store' });
 }
 
@@ -603,7 +589,7 @@ export async function token(c: Context): Promise<Response> {
     // Duplicate single-value params are ambiguous; reject early.
     for (const k of ['grant_type', 'code', 'refresh_token', 'client_id']) single(p, k);
     const presented = extractClient(c, p);
-    throttleKey = `${clientIp(c)}:${presented.clientId}`;
+    throttleKey = `${requestIp(c)}:${presented.clientId}`;
     checkTokenThrottle(throttleKey);
     try {
       const client = auth.getOAuthClient(presented.clientId);

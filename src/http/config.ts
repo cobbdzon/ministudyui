@@ -83,9 +83,9 @@ export function oauthResourceFor(issuer: string): string {
   return issuer + OAUTH_RESOURCE_PATH;
 }
 
-export function clientIp(headers: { get(name: string): string | null }, fallback: string, trustProxy: boolean): string {
+export function clientIp(headers: { header(name: string): string | undefined }, fallback: string, trustProxy: boolean): string {
   if (!trustProxy) return fallback;
-  const forwarded = headers.get('x-forwarded-for');
+  const forwarded = headers.header('x-forwarded-for');
   if (!forwarded) return fallback;
   return forwarded.split(',')[0]!.trim() || fallback;
 }

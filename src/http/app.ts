@@ -24,6 +24,7 @@ import { config, oauthIssuerFor } from './config.js';
 import { handleMcp } from './mcp.js';
 import * as oauthHttp from './oauth.js';
 import * as session from './session.js';
+import { requestIp, parseId } from './request.js';
 import type { AttemptRow, AnswerRow, DeckRef } from '../../shared/types.js';
 import * as S from '../../shared/schemas.js';
 
@@ -32,8 +33,6 @@ const STATUS: Record<ErrorCode, ErrStatus> = {
   VALIDATION: 400, FORBIDDEN: 403, UNAUTHENTICATED: 401,
   NOT_FOUND: 404, CONFLICT: 409, INTERNAL: 500, ERROR: 500,
 };
-
-const COOKIE = 'ms_session';
 
 // The import map is the only inline script. Hash it at startup so CSP can stay
 // free of 'unsafe-inline' even when the import map changes.
@@ -136,27 +135,16 @@ function parseDeck(raw?: string): DeckRef | undefined {
   if (raw === undefined || raw.trim() === '') return undefined;
   return Number.isNaN(Number(raw)) ? raw : Number(raw);
 }
-function parseId(raw: string): number {
-  if (!/^\d+$/.test(raw)) throw new AppError('NOT_FOUND', 'route not found');
-  return Number(raw);
-}
 function currentSession(c: Parameters<typeof getCookie>[0]): session.Session | null {
-  const s = session.get(getCookie(c, COOKIE), config.sessionTtlMinutes);
+  const s = session.get(getCookie(c, session.COOKIE), config.sessionTtlMinutes);
   if (!s) return null;
   // A session holds keys derived from the DEK, which survives passphrase
   // rotation, so the wrap it was opened under is what must be rechecked.
   if (s.epoch !== auth.passphraseEpoch(s.userId)) { session.destroy(s.id); return null; }
   return s;
 }
-function clientIp(c: Parameters<typeof getCookie>[0]): string {
-  if (config.trustProxy) {
-    return c.req.header('x-forwarded-for')?.split(',')[0]?.trim() || 'unknown';
-  }
-  const env = c.env as { requestIP?: (r: Request) => { hostname: string } } | undefined;
-  return env?.requestIP?.(c.req.raw)?.hostname ?? 'unknown';
-}
 function setSessionCookie(c: Parameters<typeof setCookie>[0], id: string): void {
-  setCookie(c, COOKIE, id, {
+  setCookie(c, session.COOKIE, id, {
     httpOnly: true, sameSite: 'Strict', path: '/', secure: config.secureCookie,
     maxAge: config.sessionTtlMinutes * 60,
   });
@@ -185,22 +173,22 @@ const routes = app
     if (auth.hasUsers()) throw new AppError('CONFLICT', 'Setup already completed');
     const b = c.req.valid('json');
     const created = await auth.createUser({ username: b.username, passphrase: b.passphrase, admin: true });
-    const unlocked = await auth.login(b.username, b.passphrase, clientIp(c));
+    const unlocked = await auth.login(b.username, b.passphrase, requestIp(c));
     const id = openSessionFor(unlocked.userId, unlocked.username, unlocked.isAdmin, unlocked.keys, unlocked.epoch);
     setSessionCookie(c, id);
     return c.json({ ok: true as const, recovery_key: created.recoveryKey, user: { username: b.username, is_admin: true } });
   })
   .post('/api/auth/login', v('json', S.LoginSchema), async (c) => {
     const b = c.req.valid('json');
-    const unlocked = await auth.login(b.username, b.passphrase, clientIp(c));
+    const unlocked = await auth.login(b.username, b.passphrase, requestIp(c));
     const id = openSessionFor(unlocked.userId, unlocked.username, unlocked.isAdmin, unlocked.keys, unlocked.epoch);
     setSessionCookie(c, id);
     return c.json({ ok: true as const, user: { username: unlocked.username, is_admin: unlocked.isAdmin } });
   })
   .post('/api/auth/logout', (c) => {
-    const id = getCookie(c, COOKIE);
+    const id = getCookie(c, session.COOKIE);
     if (id) session.destroy(id);
-    deleteCookie(c, COOKIE, { path: '/' });
+    deleteCookie(c, session.COOKIE, { path: '/' });
     return c.json({ ok: true as const });
   })
   .post('/api/auth/recover', v('json', S.RecoverSchema), async (c) => {
@@ -312,7 +300,7 @@ const routes = app
   // ---- SSE event stream -----------------------------------------------------
   .get('/api/events', (c) => streamSSE(c, async (stream) => {
     let closed = false;
-    const sid = getCookie(c, COOKIE);
+    const sid = getCookie(c, session.COOKIE);
     const unsub = changefeed.subscribe((change) => {
       if (closed) return;
       void stream.writeSSE({

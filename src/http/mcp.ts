@@ -10,6 +10,7 @@ import * as userdb from '../boxes/userdb/index.js';
 import { registerTools } from '../mcp/tools.js';
 import { OAUTH_SCOPES } from '../boxes/auth/oauth.js';
 import { config, oauthIssuerFor, oauthResourceFor } from './config.js';
+import { requestIp } from './request.js';
 
 const TOKEN_RE = /^Bearer (msk|mso)_([0-9a-f]{16})\.([A-Za-z0-9_-]{43})$/;
 const failed = new Map<string, { count: number; until: number }>();
@@ -78,9 +79,7 @@ export async function handleMcp(c: Context): Promise<Response> {
   if (origin && !config.isAllowedOrigin(origin)) {
     return c.json({ jsonrpc: '2.0', id: null, error: { code: -32000, message: 'Forbidden origin' } }, 403);
   }
-  const ip = config.trustProxy
-    ? c.req.header('x-forwarded-for')?.split(',')[0]?.trim() || 'unknown'
-    : (c.env as { requestIP?: (r: Request) => { hostname: string } } | undefined)?.requestIP?.(c.req.raw)?.hostname ?? 'unknown';
+  const ip = requestIp(c);
   if (throttleBlocked(ip)) return unauthorized(c);
 
   const raw = c.req.header('authorization') ?? '';

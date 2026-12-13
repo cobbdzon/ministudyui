@@ -16,6 +16,8 @@ export interface Session {
   lastUsed: number;
 }
 
+export const COOKIE = 'ms_session';
+
 const sessions = new Map<string, Session>();
 
 export function create(info: {
