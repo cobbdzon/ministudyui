@@ -32,6 +32,14 @@ const renderer = {
   html({ text }: { text: string }) {
     return escapeHtml(text);
   },
+  text(this: { parser?: { parseInline: (tokens: never) => string } }, { text, tokens }: { text: string; tokens?: unknown[] }): string {
+    // marked's default text renderer returns `inRawBlock` (escaped) text raw,
+    // so a token like `x <pre><svg/onload=...>` would survive into innerHTML.
+    // Escape plain text; only recurse via the parser marked itself supplies
+    // on the renderer when there are real inline tokens.
+    if (tokens?.length && this?.parser) return this.parser.parseInline(tokens as never);
+    return escapeHtml(text);
+  },
   link({ href, title, text }: { href: string; title?: string | null; text: string }) {
     const t = title ? ` title="${escapeHtml(title)}"` : '';
     // The label is raw source text, not parsed inline tokens: render it as
@@ -44,7 +52,7 @@ const renderer = {
   },
 };
 
-const parser = new Marked({ gfm: true, breaks: true, renderer });
+const parser: Marked = new Marked({ gfm: true, breaks: true, renderer });
 
 // Hide math from the markdown parser so `_`, `*`, `|` etc. inside a formula
 // cannot be turned into emphasis or table cells. KaTeX sees it again below.
@@ -76,12 +84,34 @@ function showMath(html: string, spans: string[], token: string): string {
   return out.replace(/>\s*\n\s*</g, '><');
 }
 
+const MAX_QUOTE_DEPTH = 30;
+
+function maxQuoteDepth(source: string): number {
+  let max = 0;
+  for (const line of source.split('\n')) {
+    const m = /^\s*((?:>\s?)+)/.exec(line);
+    if (!m) continue;
+    const depth = (m[1]!.match(/>/g) ?? []).length;
+    if (depth > max) max = depth;
+  }
+  return max;
+}
+
 function render(source: unknown, inline: boolean): string {
-  const { text, spans, token } = hideMath(String(source ?? ''));
-  const html = inline
-    ? parser.parseInline(text, { async: false })
-    : parser.parse(text, { async: false });
-  return showMath(html, spans, token);
+  const sourceText = String(source ?? '');
+  // Pathologically nested blockquotes blow the parser stack; render such
+  // input as inert escaped text instead.
+  if (maxQuoteDepth(sourceText) > MAX_QUOTE_DEPTH) return escapeHtml(sourceText);
+  const { text, spans, token } = hideMath(sourceText);
+  try {
+    const html = inline
+      ? parser.parseInline(text, { async: false })
+      : parser.parse(text, { async: false });
+    return showMath(html, spans, token);
+  } catch (e) {
+    if (e instanceof RangeError) return escapeHtml(sourceText);
+    throw e;
+  }
 }
 
 /** Markdown (block + inline) to safe HTML, ready for KaTeX auto-render. */

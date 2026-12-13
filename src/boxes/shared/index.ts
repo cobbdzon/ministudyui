@@ -239,6 +239,15 @@ export function deleteAllForUser(userId: number): void {
   store.runOn(db(), 'DELETE FROM shared_quizzes WHERE owner_user_id=?', [userId]);
 }
 
+/**
+ * Remove the snapshot published from one source quiz. Called by the adapters
+ * after the library deletion commits (shared imports library, never the
+ * reverse, so this cannot live inside the library box).
+ */
+export function deleteForSource(userId: number, sourceQuizId: number): void {
+  store.runOn(db(), 'DELETE FROM shared_quizzes WHERE owner_user_id=? AND source_quiz_id=?', [userId, sourceQuizId]);
+}
+
 // Import goes through importBundle: one transaction, full validation and every
 // field sealed under the caller's key. The quiz has no deck, so it cannot clash
 // with the one-quiz-per-deck rule.

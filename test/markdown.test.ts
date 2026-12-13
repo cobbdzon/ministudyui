@@ -50,6 +50,21 @@ test('link labels are text, never markup', () => {
   assert.doesNotMatch(html, /<[a-z][^>]*\son(?:error|load)\s*=/i);
 });
 
+test('raw-block text tokens are escaped, not passed through', () => {
+  const html = markdown('x <pre><svg/onload=alert(1)>');
+  assert.doesNotMatch(html, /<svg/);
+  assert.match(html, /&lt;svg\/onload=alert\(1\)&gt;/);
+});
+
+test('pathological blockquote nesting renders as escaped text', () => {
+  const deep = '>'.repeat(3999) + 'x';
+  const html = markdown(deep);
+  assert.doesNotMatch(html, /<blockquote>/);
+  assert.match(html, /&gt;/);
+  const ten = '> '.repeat(10) + 'deep';
+  assert.match(markdown(ten), /<blockquote>/);
+});
+
 test('blocks are separated without stray newlines from pre-wrap output', () => {
   assert.doesNotMatch(markdown('first\n\nsecond'), />\s*\n\s*</);
 });

@@ -2,6 +2,7 @@ import { existsSync, statSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Context } from 'hono';
+import { config } from './config.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const WEB = path.join(ROOT, 'web');
@@ -59,6 +60,11 @@ function send(candidate: string, spa: boolean, base: string): Response {
   }
 
   const ext = path.extname(file);
+  // The mock adapter is a development/demo surface; never serve it on a
+  // production origin unless the operator opted in with MOCK_UI=1.
+  if (ext === '.ts' && path.basename(file) === 'api.mock.ts' && !config.mockUi) {
+    return new Response('Not found', { status: 404 });
+  }
   if (ext === '.ts') {
     const code = new Bun.Transpiler({ loader: 'ts' }).transformSync(readFileSync(file, 'utf8'));
     return new Response(code, { headers: { 'Content-Type': 'text/javascript' } });

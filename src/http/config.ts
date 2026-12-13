@@ -14,6 +14,7 @@ export interface HttpConfig {
   oauthEnabled: boolean;
   oauthDcrEnabled: boolean;
   oauthIssuer: string | null;
+  mockUi: boolean;
   isAllowedHost(value: string): boolean;
   isAllowedOrigin(value: string): boolean;
 }
@@ -55,6 +56,7 @@ export function loadConfig(): HttpConfig {
     oauthEnabled,
     oauthDcrEnabled,
     oauthIssuer,
+    mockUi: process.env.MOCK_UI === '1',
     sessionTtlMinutes: Math.max(1, Number(process.env.SESSION_TTL_MINUTES || 720)),
     maxUserDbMb: Math.max(1, Number(process.env.MAX_USER_DB_MB || 512)),
     backupKeep: Math.max(1, Number(process.env.BACKUP_KEEP || 14)),

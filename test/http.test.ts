@@ -2,7 +2,8 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'bun:test'
 import { mkdtempSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Database } from 'bun:sqlite';
-import { app } from '../src/http/app.js';
+import { app, config } from '../src/http/app.js';
+import { loadConfig } from '../src/http/config.js';
 import * as store from '../src/boxes/store/index.js';
 import * as auth from '../src/boxes/auth/index.js';
 import * as shared from '../src/boxes/shared/index.js';
@@ -154,6 +155,25 @@ describe('byte-counted body cap', () => {
       body,
     });
     expect(res.status).toBe(200);
+  });
+});
+
+describe('mock adapter gate', () => {
+  it('serves api.mock.ts only under MOCK_UI=1', async () => {
+    const saved = process.env.MOCK_UI;
+    try {
+      delete process.env.MOCK_UI;
+      Object.assign(config, loadConfig());
+      const off = await app.request('/api.mock.js', { headers: HOST });
+      expect(off.status).toBe(404);
+      process.env.MOCK_UI = '1';
+      Object.assign(config, loadConfig());
+      const on = await app.request('/api.mock.js', { headers: HOST });
+      expect(on.status).toBe(200);
+    } finally {
+      if (saved === undefined) delete process.env.MOCK_UI; else process.env.MOCK_UI = saved;
+      Object.assign(config, loadConfig());
+    }
   });
 });
 
@@ -442,5 +462,28 @@ describe('shared quizzes over HTTP', () => {
     expect(removed.res.status).toBe(200);
     const after = await call(`/api/shared/quizzes/${sharedId}`);
     expect(after.res.status).toBe(404);
+  });
+
+  it('deleting the source quiz unpublishes its shared snapshot', async () => {
+    const created = await call('/api/quizzes', {
+      method: 'POST',
+      body: {
+        title: 'Delete-source quiz',
+        questions: [{
+          type: 'mcq', prompt: 'Pick one',
+          choices: [{ id: 'a', text: 'A' }, { id: 'b', text: 'B' }], correct: 'b',
+        }],
+      },
+    });
+    const quizId = created.json.id as number;
+    const published = await call('/api/shared/quizzes', { method: 'POST', body: { quiz_id: quizId } });
+    const sharedId = published.json.quiz.id as number;
+    const removed = await call(`/api/quizzes/${quizId}`, {
+      method: 'DELETE', body: { confirm_title: 'Delete-source quiz' },
+    });
+    expect(removed.res.status).toBe(200);
+    expect((await call(`/api/shared/quizzes/${sharedId}`)).res.status).toBe(404);
+    const listed = await call('/api/shared/quizzes');
+    expect(listed.json.quizzes.some((q: { id: number }) => q.id === sharedId)).toBe(false);
   });
 });

@@ -341,6 +341,9 @@
         },
         "confirm_name": {
           "type": "string"
+        },
+        "delete_quizzes": {
+          "type": "boolean"
         }
       },
       "required": [

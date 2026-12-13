@@ -12,6 +12,7 @@ import type {
 } from '../shared/types.js';
 
 import { pending } from './pending.js';
+import { toast } from './ui.js';
 import type { OAuthConsentInput } from '../shared/schemas.js';
 
 const useMock = new URLSearchParams(location.search).has('mock');
@@ -380,4 +381,15 @@ const real: Api = {
   },
 };
 
-export const api: Api = useMock ? ((await import('./api.mock.js')).default as Api) : real;
+let mockApi: Api | null = null;
+if (useMock) {
+  try {
+    mockApi = (await import('./api.mock.js')).default as Api;
+  } catch {
+    // The server refuses to serve the mock adapter unless MOCK_UI=1; say so
+    // instead of presenting an unlocked fake UI.
+    try { toast('Mock mode is unavailable on this server', { type: 'error' }); } catch { /* no DOM yet */ }
+  }
+}
+
+export const api: Api = mockApi ?? real;

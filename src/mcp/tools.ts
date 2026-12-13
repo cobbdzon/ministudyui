@@ -7,6 +7,7 @@ import * as attempts from '../boxes/attempts/index.js';
 import * as latex from '../boxes/latex/index.js';
 import * as context from '../boxes/context/index.js';
 import * as shared from '../boxes/shared/index.js';
+import * as scope from '../boxes/scope/index.js';
 import { asAppError } from '../boxes/errors.js';
 
 // Tool names, descriptions and input schemas are copied verbatim from the
@@ -85,7 +86,7 @@ export function registerTools(server: McpServer, opts: ToolOptions): void {
   });
 
   const DeckCreateInput = z.object({ name: z.string().min(1).max(120), description: z.string().max(2000).optional() });
-  const DeckDeleteInput = z.object({ deck: DeckRef, confirm_name: z.string() });
+  const DeckDeleteInput = z.object({ deck: DeckRef, confirm_name: z.string(), delete_quizzes: z.boolean().optional() });
   const DeckUpdateInput = z.object({ deck: DeckRef, name: z.string().min(1).max(120).optional(), description: z.string().max(2000).optional() });
   const CardAddInput = z.object({ deck: DeckRef, cards: z.array(z.object({ front: Latex, back: Latex, tags: Tags })).min(1).max(100) });
   const CardUpdateInput = z.object({ card_id: Id, front: Latex.optional(), back: Latex.optional(), tags: Tags, deck: DeckRef.optional() });
@@ -157,7 +158,12 @@ export function registerTools(server: McpServer, opts: ToolOptions): void {
       offset: z.number().int().min(0).optional(),
     }),
   }, wrap((a: { limit?: number; offset?: number }) => ({ decks: library.deckList(a) })));
-  register('deck_delete', { description: 'Delete a deck', inputSchema: DeckDeleteInput }, wrap((a: DeckDeleteArgs) => library.deckDelete({ deck: a.deck, confirmName: a.confirm_name })));
+  register('deck_delete', { description: 'Delete a deck', inputSchema: DeckDeleteInput }, wrap((a: DeckDeleteArgs) => {
+    const quizIds = a.delete_quizzes ? library.quizList({ deck: a.deck }).map((q) => q.id) : [];
+    const result = library.deckDelete({ deck: a.deck, confirmName: a.confirm_name, deleteQuizzes: !!a.delete_quizzes });
+    for (const quizId of quizIds) shared.deleteForSource(scope.current().userId, quizId);
+    return result;
+  }));
   register('deck_update', { description: 'Rename a deck and/or edit its description (provide at least one)', inputSchema: DeckUpdateInput }, wrap((a: DeckUpdateArgs) => library.deckUpdate({ deck: a.deck, name: a.name, description: a.description })));
 
   register('card_add', { description: 'Add cards', inputSchema: CardAddInput }, wrap((a: CardAddArgs) => library.cardAdd(a)));
@@ -173,7 +179,11 @@ export function registerTools(server: McpServer, opts: ToolOptions): void {
   register('quiz_get', { description: 'Get quiz', inputSchema: QuizGetInput }, wrap((a: QuizGetArgs) => library.quizGet({ quizId: a.quiz_id, includeAnswers: a.include_answers })));
   register('quiz_list', { description: 'List quizzes', inputSchema: QuizListInput }, wrap((a: QuizListArgs) => ({ quizzes: library.quizList(a) })));
   register('quiz_update', { description: 'Edit a quiz title, description, deck, source or shuffle setting (only provided fields change)', inputSchema: QuizUpdateInput }, wrap((a: QuizUpdateArgs) => library.quizUpdate({ quizId: a.quiz_id, title: a.title, description: a.description, deck: a.deck, source: a.source, shuffle: a.shuffle })));
-  register('quiz_delete', { description: 'Delete a quiz and its questions', inputSchema: QuizDeleteInput }, wrap((a: QuizDeleteArgs) => library.quizDelete({ quizId: a.quiz_id, confirmTitle: a.confirm_title })));
+  register('quiz_delete', { description: 'Delete a quiz and its questions', inputSchema: QuizDeleteInput }, wrap((a: QuizDeleteArgs) => {
+    const result = library.quizDelete({ quizId: a.quiz_id, confirmTitle: a.confirm_title });
+    shared.deleteForSource(scope.current().userId, a.quiz_id);
+    return result;
+  }));
   register('quiz_outline', { description: 'List question ids, positions and types of a quiz without loading prompts or answers', inputSchema: QuizOutlineInput }, wrap((a: QuizOutlineArgs) => library.quizOutline({ quizId: a.quiz_id })));
   register('question_update', { description: 'Edit existing questions in bulk by id; only provided fields change', inputSchema: QuestionUpdateInput }, wrap((a: QuestionUpdateArgs) => library.questionUpdate({
     questions: a.questions.map((q) => {

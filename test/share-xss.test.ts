@@ -28,6 +28,7 @@ const PAYLOADS = [
   '[<img src=x onerror=alert(1)>](https://example.com)',
   '[x <svg/onload=alert(1)>](https://example.com)',
   '[a<span onmouseover=alert(1)>b</span>](https://example.com)',
+  'x <pre><svg/onload=alert(1)>',
 ];
 
 const EXECUTABLE = [

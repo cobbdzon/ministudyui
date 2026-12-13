@@ -159,6 +159,23 @@ describe('shared quiz library', () => {
     owner.db.close(); reader.db.close();
   });
 
+  test('deleteForSource removes only the owner snapshot for that source quiz', () => {
+    const owner = freshDb(1, 'owner.db');
+    currentCtx = owner.ctx;
+    const quizId = makeQuiz(TITLE);
+    const published = scope.run(owner.ctx, () => shared.publish({ quizId, ownerUsername: 'owner' }));
+
+    const other = freshDb(2, 'other.db');
+    scope.run(other.ctx, () => shared.deleteForSource(2, quizId));
+    expect(scope.run(owner.ctx, () => shared.get({ id: published.id })).id).toBe(published.id);
+
+    scope.run(owner.ctx, () => shared.deleteForSource(1, quizId));
+    expect(() => scope.run(owner.ctx, () => shared.get({ id: published.id }))).toThrow(/not found/);
+
+    currentCtx = null;
+    owner.db.close(); other.db.close();
+  });
+
   test('per-user publish cap and deleting a user removes their shared quizzes', () => {
     process.env.MAX_SHARED_QUIZZES_PER_USER = '1';
     const owner = freshDb(1, 'owner.db');

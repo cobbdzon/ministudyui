@@ -380,9 +380,14 @@ const routes = app
     c.json({ ok: true as const, deck: library.deckCreate(c.req.valid('json')) }))
   .delete('/api/decks/:id', v('json', S.DeckDeleteSchema), (c) => {
     const b = c.req.valid('json');
-    return c.json(library.deckDelete({
-      deck: parseId(c.req.param('id')), confirmName: b.confirm_name, deleteQuizzes: !!b.delete_quizzes,
-    }));
+    const s = session.fromRequest(c)!;
+    const deckId = parseId(c.req.param('id'));
+    const quizIds = b.delete_quizzes ? library.quizList({ deck: deckId }).map((q) => q.id) : [];
+    const result = library.deckDelete({
+      deck: deckId, confirmName: b.confirm_name, deleteQuizzes: !!b.delete_quizzes,
+    });
+    for (const quizId of quizIds) shared.deleteForSource(s.userId, quizId);
+    return c.json(result);
   })
   .patch('/api/decks/:id', v('json', S.DeckUpdateSchema), (c) => {
     const b = c.req.valid('json');
@@ -443,9 +448,13 @@ const routes = app
   })
   .delete('/api/quizzes/:id', v('json', S.QuizDeleteSchema), (c) => {
     const b = c.req.valid('json');
-    return c.json(library.quizDelete({
-      quizId: parseId(c.req.param('id')), confirmTitle: b.confirm_title, deleteDeck: !!b.delete_deck,
-    }));
+    const s = session.fromRequest(c)!;
+    const quizId = parseId(c.req.param('id'));
+    const result = library.quizDelete({
+      quizId, confirmTitle: b.confirm_title, deleteDeck: !!b.delete_deck,
+    });
+    shared.deleteForSource(s.userId, quizId);
+    return c.json(result);
   })
   .post('/api/quizzes/:id/questions', v('json', S.QuestionsBodySchema), (c) =>
     c.json(library.quizAddQuestions({
