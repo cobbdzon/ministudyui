@@ -1,7 +1,6 @@
 // OAuth 2.1 endpoints for MCP connectors. Protocol errors use RFC shapes
 // ({error,error_description}); /api/oauth/* uses the app envelope via AppError.
 import type { Context } from 'hono';
-import { getCookie } from 'hono/cookie';
 import * as auth from '../boxes/auth/index.js';
 import * as ob from '../boxes/auth/oauth.js';
 import * as vault from '../boxes/vault/index.js';
@@ -266,10 +265,6 @@ function issuerFor(c: Context): string | null {
   return oauthIssuerFor(c.req.header('host') ?? '');
 }
 
-function currentOauthSession(c: Context): session.Session | null {
-  return session.get(getCookie(c, session.COOKIE), config.sessionTtlMinutes);
-}
-
 // ---- discovery ---------------------------------------------------------------
 export function protectedResource(c: Context): Response {
   const issuer = issuerFor(c);
@@ -464,7 +459,7 @@ export function authorize(c: Context): Response {
 export function authorizeInfo(c: Context): Response {
   const issuer = issuerFor(c);
   if (!issuer) throw new AppError('NOT_FOUND', 'route not found');
-  const s = currentOauthSession(c);
+  const s = session.fromRequest(c);
   if (!s) throw new AppError('UNAUTHENTICATED', 'Authentication required');
   const params = new URL(c.req.url).searchParams;
   let v: ValidatedAuthorize;
@@ -502,7 +497,7 @@ export function authorizeInfo(c: Context): Response {
 export function consent(c: Context): Response {
   const issuer = issuerFor(c);
   if (!issuer) throw new AppError('NOT_FOUND', 'route not found');
-  const s = currentOauthSession(c);
+  const s = session.fromRequest(c);
   if (!s) throw new AppError('UNAUTHENTICATED', 'Authentication required');
   const body = c.req.valid('json' as never) as unknown as {
     client_id: string; redirect_uri: string; response_type: string;
@@ -555,7 +550,7 @@ export function consent(c: Context): Response {
 }
 
 export function listGrants(c: Context): Response {
-  const s = currentOauthSession(c);
+  const s = session.fromRequest(c);
   if (!s) throw new AppError('UNAUTHENTICATED', 'Authentication required');
   const grants = auth.listOAuthGrants(s.userId).map((g) => ({
     id: g.id,
@@ -570,7 +565,7 @@ export function listGrants(c: Context): Response {
 }
 
 export function revokeGrant(c: Context): Response {
-  const s = currentOauthSession(c);
+  const s = session.fromRequest(c);
   if (!s) throw new AppError('UNAUTHENTICATED', 'Authentication required');
   auth.revokeOAuthGrant(s.userId, parseId(c.req.param('id')));
   return c.json({ ok: true as const }, 200, { 'Cache-Control': 'no-store' });

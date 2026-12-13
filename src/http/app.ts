@@ -98,7 +98,7 @@ app.use('/api/*', async (c, next) => {
       return c.json({ code: 'VALIDATION', message: 'request body too large' }, 413);
     }
   }
-  const s = currentSession(c);
+  const s = session.fromRequest(c);
   if (!s) return c.json({ code: 'UNAUTHENTICATED', message: 'Authentication required' }, 401);
   const user = auth.getUserById(s.userId);
   if (!user || user.disabled_at) {
@@ -135,14 +135,6 @@ function parseDeck(raw?: string): DeckRef | undefined {
   if (raw === undefined || raw.trim() === '') return undefined;
   return Number.isNaN(Number(raw)) ? raw : Number(raw);
 }
-function currentSession(c: Parameters<typeof getCookie>[0]): session.Session | null {
-  const s = session.get(getCookie(c, session.COOKIE), config.sessionTtlMinutes);
-  if (!s) return null;
-  // A session holds keys derived from the DEK, which survives passphrase
-  // rotation, so the wrap it was opened under is what must be rechecked.
-  if (s.epoch !== auth.passphraseEpoch(s.userId)) { session.destroy(s.id); return null; }
-  return s;
-}
 function setSessionCookie(c: Parameters<typeof setCookie>[0], id: string): void {
   setCookie(c, session.COOKIE, id, {
     httpOnly: true, sameSite: 'Strict', path: '/', secure: config.secureCookie,
@@ -160,7 +152,7 @@ const routes = app
   .all('/mcp', (c) => handleMcp(c))
   // ---- public auth ----------------------------------------------------------
   .get('/api/auth/status', (c) => {
-    const s = currentSession(c);
+    const s = session.fromRequest(c);
     const oauthReady = config.oauthEnabled && !!oauthIssuerFor(c.req.header('host') ?? '');
     return c.json({
       status: !auth.hasUsers() ? 'setup' : s ? 'unlocked' : 'locked',
@@ -205,7 +197,7 @@ const routes = app
     return c.json({ ok: true as const, user: { username: result.user.username, is_admin: false } });
   })
   .post('/api/auth/change-passphrase', v('json', S.ChangePassphraseSchema), async (c) => {
-    const s = currentSession(c);
+    const s = session.fromRequest(c);
     if (!s) throw new AppError('UNAUTHENTICATED', 'Authentication required');
     const b = c.req.valid('json');
     await auth.changePassphrase(s.userId, b.current_passphrase, b.new_passphrase);
@@ -225,7 +217,7 @@ const routes = app
   .get('/api/admin/users', (c) => c.json({ users: auth.listUsers() }))
   .get('/api/admin/invites', (c) => c.json({ invites: auth.listInvites() }))
   .post('/api/admin/invites', v('json', S.CreateInviteSchema), async (c) => {
-    const s = currentSession(c)!;
+    const s = session.fromRequest(c)!;
     const b = c.req.valid('json');
     const invite = await auth.createInvite(s.userId, b.ttl_seconds);
     return c.json({ ok: true as const, code: invite.code, expires_at: invite.expiresAt });
@@ -249,11 +241,11 @@ const routes = app
 
   // ---- agent tokens ---------------------------------------------------------
   .get('/api/agent-tokens', (c) => {
-    const s = currentSession(c)!;
+    const s = session.fromRequest(c)!;
     return c.json({ tokens: auth.listAgentTokens(s.userId) });
   })
   .post('/api/agent-tokens', v('json', S.AgentTokenCreateSchema), (c) => {
-    const s = currentSession(c)!;
+    const s = session.fromRequest(c)!;
     const b = c.req.valid('json');
     const token = auth.createAgentToken(s.userId, b.label, b.read_only ? 'read' : 'write', s.keys);
     return c.json({
@@ -262,14 +254,14 @@ const routes = app
     });
   })
   .delete('/api/agent-tokens/:id', (c) => {
-    const s = currentSession(c)!;
+    const s = session.fromRequest(c)!;
     auth.revokeAgentToken(s.userId, c.req.param('id'));
     return c.json({ ok: true as const });
   })
 
   // ---- agent activity -------------------------------------------------------
   .get('/api/agent/activity', (c) => {
-    const s = currentSession(c)!;
+    const s = session.fromRequest(c)!;
     const limit = Number(c.req.query('limit') ?? 50);
     const rows = auth.listAgentActivity(s.userId, Number.isFinite(limit) ? limit : 50);
     return c.json({
@@ -286,7 +278,7 @@ const routes = app
     });
   })
   .delete('/api/agent/activity', (c) => {
-    const s = currentSession(c)!;
+    const s = session.fromRequest(c)!;
     auth.clearAgentActivity(s.userId);
     return c.json({ ok: true as const });
   })
@@ -419,7 +411,7 @@ const routes = app
     return c.json({ status: Number.isFinite(quizId) && quizId > 0 ? shared.statusForQuiz({ quizId }) : null });
   })
   .post('/api/shared/quizzes', v('json', S.SharedPublishSchema), (c) => {
-    const s = currentSession(c)!;
+    const s = session.fromRequest(c)!;
     return c.json({
       ok: true as const, quiz: shared.publish({
         quizId: c.req.valid('json').quiz_id, ownerUsername: s.username,
@@ -427,7 +419,7 @@ const routes = app
     });
   })
   .delete('/api/shared/quizzes/:id', (c) => {
-    const s = currentSession(c)!;
+    const s = session.fromRequest(c)!;
     return c.json(shared.unpublish({ id: parseId(c.req.param('id')), allowAny: s.isAdmin }));
   })
   .post('/api/shared/quizzes/:id/import', (c) =>
