@@ -176,6 +176,42 @@ describe('auth box', () => {
     expect(results.filter((r) => r.status === 'rejected')).toHaveLength(1);
   });
 
+  test('concurrent rotations: exactly one wins the compare-and-swap', async () => {
+    const { user, recoveryKey } = await makeUser('casuser');
+    const results = await Promise.allSettled([
+      auth.changePassphrase(user.id, 'correct horse battery staple', 'changed passphrase one', COST),
+      auth.recoverWithKey(recoveryKey, 'recovered passphrase two', COST),
+    ]);
+    expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+    expect(results.filter((r) => r.status === 'rejected')).toHaveLength(1);
+    let winnerWorks = false;
+    for (const pass of ['changed passphrase one', 'recovered passphrase two']) {
+      try { await auth.login('casuser', pass, undefined, COST); winnerWorks = true; } catch { /* loser */ }
+      auth.resetAllThrottles();
+    }
+    expect(winnerWorks).toBe(true);
+    await expect(auth.login('casuser', 'correct horse battery staple', undefined, COST)).rejects.toThrow(/Invalid credentials/);
+  });
+
+  test('a stray user database is quarantined before a reused id is issued', async () => {
+    const { mkdirSync, writeFileSync, readdirSync } = await import('node:fs');
+    mkdirSync(join(tmp, 'users'), { recursive: true });
+    writeFileSync(join(tmp, 'users', '1.db'), 'stray-canary');
+    const { user } = await makeUser('firstone');
+    expect(user.id).toBe(1);
+    expect(existsSync(join(tmp, 'users', '1.db'))).toBe(false);
+    const names = readdirSync(join(tmp, 'users'));
+    const orphan = names.find((n) => n.startsWith('1.db.orphan-'));
+    expect(orphan).toBeDefined();
+    expect(readFileSync(join(tmp, 'users', orphan!), 'utf8')).toBe('stray-canary');
+    const userdb = await import('../src/boxes/userdb/index.js');
+    const db = userdb.open(1);
+    try {
+      const rows = db.prepare('SELECT COUNT(*) AS n FROM decks').get() as { n: number };
+      expect(rows.n).toBe(0);
+    } finally { userdb.release(1); userdb.closeAll(); }
+  });
+
   test('deleteUser removes wraps and the per-user DB file', async () => {
     const { user } = await makeUser('grace');
     const file = userDbPath(user.id);

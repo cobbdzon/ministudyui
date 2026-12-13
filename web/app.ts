@@ -424,6 +424,7 @@ interface AuthCopy {
   showPassphrase: string; hidePassphrase: string; capsLock: string;
   unlocking: string; encryptedNote: string;
   setup: { title: string; intro: string; submit: string; toLogin: string };
+  empty: { title: string; intro: string };
   login: { title: string; intro: string; submit: string; toRecover: string; toRegister: string };
   recover: { title: string; intro: string; submit: string; toLogin: string };
   register: { title: string; intro: string; submit: string; toLogin: string; disclosure: string };
@@ -432,7 +433,7 @@ interface AuthCopy {
 }
 const copy = (messages as unknown as { auth: AuthCopy }).auth;
 
-type GateScreen = 'setup' | 'login' | 'recover' | 'register' | 'recovery';
+type GateScreen = 'setup' | 'login' | 'recover' | 'register' | 'recovery' | 'empty';
 let gateEl: HTMLElement | null = null;
 let focusBeforeGate: HTMLElement | null = null;
 let capsOn = false;
@@ -720,7 +721,10 @@ function renderGate(screen: GateScreen): void {
   let form = '';
   let links: Array<[string, GateScreen]> = [];
 
-  if (screen === 'setup') {
+  if (screen === 'empty') {
+    title = copy.empty.title; intro = copy.empty.intro;
+    form = '';
+  } else if (screen === 'setup') {
     const c = copy.setup;
     title = c.title; intro = c.intro;
     form = `
@@ -819,6 +823,7 @@ function renderGate(screen: GateScreen): void {
     gateEl.querySelector<HTMLElement>('#gate-saved')?.focus();
     return;
   }
+  if (screen === 'empty') return;
 
   gateEl.querySelectorAll<HTMLButtonElement>('[data-toggle-for]').forEach((btn) => {
     btn.addEventListener('click', () => {
@@ -1370,7 +1375,7 @@ async function bootstrap(): Promise<void> {
     }
     unlocked = false;
     clearSessionState();
-    openGate(initialGateScreen(status.status));
+    openGate(status.empty ? 'empty' : initialGateScreen(status.status));
   } catch (err) {
     unlocked = false;
     clearSessionState();

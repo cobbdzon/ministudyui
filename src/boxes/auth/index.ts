@@ -17,7 +17,7 @@ export * from './agents.js';
 
 export interface UserRow {
   id: number; username: string; is_admin: number; recovery_id: string;
-  disabled_at: string | null; created_at: string;
+  disabled_at: string | null; session_epoch: number; created_at: string;
 }
 export interface WrapRow { wrap: string; salt: string; N: number; r: number; p: number }
 export interface InviteRow {
@@ -32,6 +32,24 @@ type vaultSubkeys = oauth.OAuthKeys;
 
 export function hasUsers(): boolean {
   return store.countOn(db(), 'SELECT COUNT(*) AS n FROM users') > 0;
+}
+
+export function getMeta(key: string): string | null {
+  try {
+    const row = store.getOn<{ value: string | null }>(db(), 'SELECT value FROM meta WHERE key=?', [key]);
+    return row?.value ?? null;
+  } catch { return null; }
+}
+
+export function setMeta(d: Database, key: string, value: string): void {
+  try {
+    store.runOn(d, 'INSERT INTO meta(key, value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value', [key, value]);
+  } catch { /* meta exists only from v4 on */ }
+}
+
+/** True once the first account has ever been created; deletion never clears it. */
+export function isInitialized(): boolean {
+  return getMeta('initialized') !== null || hasUsers();
 }
 
 function checkUsername(username: string): void {
@@ -106,6 +124,7 @@ async function prepareAccount(input: CreateInput, userId: number): Promise<Prepa
 function insertAccountInTx(d: Database, input: CreateInput, p: PreparedAccount): UserRow {
   store.runOn(d, 'INSERT INTO users(id, username, is_admin, recovery_id) VALUES (?,?,?,?)',
     [p.userId, input.username, input.admin ? 1 : 0, p.recoveryId]);
+  setMeta(d, 'initialized', new Date().toISOString());
   for (const [kind, w] of [['passphrase', p.pass], ['recovery', p.rec]] as const) {
     store.runOn(d, 'INSERT INTO key_wraps(user_id, kind, wrap, salt, N, r, p) VALUES (?,?,?,?,?,?,?)',
       [p.userId, kind, w.wrap, w.salt, w.N, w.r, w.p]);
@@ -113,12 +132,29 @@ function insertAccountInTx(d: Database, input: CreateInput, p: PreparedAccount):
   return store.getOn<UserRow>(d, 'SELECT * FROM users WHERE id=?', [p.userId])!;
 }
 
+export function usernameTaken(username: string): boolean {
+  return !!store.getOn(db(), 'SELECT 1 AS one FROM users WHERE username=? COLLATE NOCASE', [username]);
+}
+
 export async function createUser(input: CreateInput): Promise<{ user: UserRow; recoveryKey: string }> {
   checkUsername(input.username);
   checkPassphrase(input.passphrase);
   const d = db();
+  if (usernameTaken(input.username)) {
+    throw new AppError('VALIDATION', 'username is taken', 'username');
+  }
   const prepared = await prepareAccount(input, nextUserId(d));
-  return store.txOn(d, () => ({ user: insertAccountInTx(d, input, prepared), recoveryKey: prepared.recoveryKeyText }));
+  try {
+    return store.txOn(d, () => {
+      userdb.quarantine(prepared.userId);
+      return { user: insertAccountInTx(d, input, prepared), recoveryKey: prepared.recoveryKeyText };
+    });
+  } catch (e) {
+    if (e instanceof Error && /UNIQUE constraint/i.test(e.message)) {
+      throw new AppError('VALIDATION', 'username is taken', 'username');
+    }
+    throw e;
+  }
 }
 
 export async function login(
@@ -148,6 +184,13 @@ export async function login(
     kek = await vault.deriveKek(passphrase, s, opts?.kdfCost);
     dek = vault.unwrapDek(wrap.wrap, kek, s);
     if (!dek) { recordFailure(username, _ip); throw fail(); }
+    // The account may have been disabled, deleted or rotated while the KDF
+    // and unwrap ran; re-answer from a fresh row before handing out keys.
+    const fresh = store.getOn<UserRow>(d, 'SELECT * FROM users WHERE id=?', [row.id]);
+    if (!fresh || fresh.disabled_at || wrap.salt !== passphraseEpoch(row.id)) {
+      recordFailure(username, _ip);
+      throw fail();
+    }
     resetThrottle(username, _ip);
     const keys = vault.deriveSubkeys(dek);
     return { userId: row.id, username: row.username, isAdmin: !!row.is_admin, keys, epoch: wrap.salt };
@@ -184,9 +227,14 @@ export async function changePassphrase(
     newKek = await vault.deriveKek(newPassphrase, newSpec, opts?.kdfCost);
     const wrapped = vault.wrapDek(dek, newKek, newSpec);
     store.txOn(d, () => {
-      store.runOn(d,
-        "UPDATE key_wraps SET wrap=?, salt=?, N=?, r=?, p=?, updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE user_id=? AND kind='passphrase'",
-        [wrapped, Buffer.from(newSalt).toString('base64'), newSpec.N, newSpec.r, newSpec.p, userId]);
+      const fresh = store.getOn<UserRow>(d, 'SELECT * FROM users WHERE id=?', [userId]);
+      if (!fresh || fresh.disabled_at) throw new AppError('UNAUTHENTICATED', 'Invalid credentials');
+      // Compare-and-swap on the wrap that was verified: a concurrent
+      // rotation wins and this one rolls back instead of clobbering it.
+      const res = store.runOn(d,
+        "UPDATE key_wraps SET wrap=?, salt=?, N=?, r=?, p=?, updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE user_id=? AND kind='passphrase' AND salt=?",
+        [wrapped, Buffer.from(newSalt).toString('base64'), newSpec.N, newSpec.r, newSpec.p, userId, wrap.salt]);
+      if (!res.changes) throw new AppError('CONFLICT', 'Passphrase changed; try again');
       revokeDelegatedInTx(d, userId);
     });
   } finally {
@@ -217,6 +265,9 @@ export async function recoverWithKey(
     const wrap = store.getOn<WrapRow>(d,
       "SELECT wrap, salt, N, r, p FROM key_wraps WHERE user_id=? AND kind='recovery'", [user.id]);
     if (!wrap) throw new AppError('UNAUTHENTICATED', 'Invalid credentials');
+    const passWrap = store.getOn<WrapRow>(d,
+      "SELECT wrap, salt, N, r, p FROM key_wraps WHERE user_id=? AND kind='passphrase'", [user.id]);
+    if (!passWrap) throw new AppError('UNAUTHENTICATED', 'Invalid credentials');
     const recSpec = specFromRow('recovery', wrap, user.id, opts);
     kek = await vault.deriveKek(recoveryKey, recSpec, opts?.kdfCost);
     dek = vault.unwrapDek(wrap.wrap, kek, recSpec);
@@ -226,9 +277,12 @@ export async function recoverWithKey(
     newKek = await vault.deriveKek(newPassphrase, passSpec, opts?.kdfCost);
     const wrapped = vault.wrapDek(dek, newKek, passSpec);
     store.txOn(d, () => {
-      store.runOn(d,
-        "UPDATE key_wraps SET wrap=?, salt=?, N=?, r=?, p=?, updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE user_id=? AND kind='passphrase'",
-        [wrapped, Buffer.from(salt).toString('base64'), passSpec.N, passSpec.r, passSpec.p, user.id]);
+      const fresh = store.getOn<UserRow>(d, 'SELECT * FROM users WHERE id=?', [user.id]);
+      if (!fresh || fresh.disabled_at) throw new AppError('UNAUTHENTICATED', 'Invalid credentials');
+      const res = store.runOn(d,
+        "UPDATE key_wraps SET wrap=?, salt=?, N=?, r=?, p=?, updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE user_id=? AND kind='passphrase' AND salt=?",
+        [wrapped, Buffer.from(salt).toString('base64'), passSpec.N, passSpec.r, passSpec.p, user.id, passWrap.salt]);
+      if (!res.changes) throw new AppError('CONFLICT', 'Passphrase changed; try again');
       revokeDelegatedInTx(d, user.id);
     });
     return { userId: user.id, username: user.username };
@@ -287,10 +341,15 @@ export async function registerWithInvite(
   // Validate the invite BEFORE the two expensive scrypt calls: an unauthenticated
   // caller must not be able to burn KDF work with random invite codes.
   validInvite(d, code);
+  if (usernameTaken(username)) {
+    throw new AppError('VALIDATION', 'username is taken', 'username');
+  }
   const input: CreateInput = { username, passphrase, admin: false, kdfCost: opts?.kdfCost };
   const prepared = await prepareAccount(input, nextUserId(d));
   return store.txOn(d, () => {
     const invite = validInvite(d, code); // recheck inside the transaction (single-use)
+    if (usernameTaken(username)) throw new AppError('VALIDATION', 'username is taken', 'username');
+    userdb.quarantine(prepared.userId);
     const user = insertAccountInTx(d, input, prepared);
     store.runOn(d, 'UPDATE invites SET used_by=?, used_at=strftime(\'%Y-%m-%dT%H:%M:%fZ\',\'now\') WHERE id=?',
       [user.id, invite.id]);
@@ -326,8 +385,14 @@ export function setDisabled(userId: number, disabled: boolean): void {
   const d = db();
   const now = new Date().toISOString();
   store.txOn(d, () => {
-    store.runOn(d, 'UPDATE users SET disabled_at=? WHERE id=?', [disabled ? now : null, userId]);
-    if (disabled) revokeDelegatedInTx(d, userId);
+    // Bumping session_epoch in the same transaction ends every pre-disable
+    // session for good: re-enabling the account does not revive old cookies.
+    if (disabled) {
+      store.runOn(d, 'UPDATE users SET disabled_at=?, session_epoch=session_epoch+1 WHERE id=?', [now, userId]);
+      revokeDelegatedInTx(d, userId);
+    } else {
+      store.runOn(d, 'UPDATE users SET disabled_at=NULL WHERE id=?', [userId]);
+    }
   });
 }
 

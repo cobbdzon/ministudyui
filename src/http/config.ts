@@ -87,5 +87,7 @@ export function clientIp(headers: { header(name: string): string | undefined }, 
   if (!trustProxy) return fallback;
   const forwarded = headers.header('x-forwarded-for');
   if (!forwarded) return fallback;
-  return forwarded.split(',')[0]!.trim() || fallback;
+  // The trusted proxy appends the address it observed; entries to its left
+  // are client-supplied and rotate freely, so never key throttles on them.
+  return forwarded.split(',').at(-1)!.trim() || fallback;
 }

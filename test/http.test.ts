@@ -111,6 +111,52 @@ describe('security and error envelope', () => {
   });
 });
 
+describe('byte-counted body cap', () => {
+  function chunked(body: string): ReadableStream<Uint8Array> {
+    const enc = new TextEncoder();
+    return new ReadableStream<Uint8Array>({
+      start(c) { c.enqueue(enc.encode(body.slice(0, 1024))); c.enqueue(enc.encode(body.slice(1024))); c.close(); },
+    });
+  }
+
+  it('rejects a 3 MiB chunked login body with 413 and no Content-Length trust', async () => {
+    const huge = JSON.stringify({ username: 'tester', passphrase: 'x'.repeat(1024), pad: 'p'.repeat(3 * 1024 * 1024) });
+    const res = await app.request('/api/auth/login', {
+      method: 'POST',
+      headers: { ...HOST, 'content-type': 'application/json' },
+      body: chunked(huge),
+      // @ts-expect-error Bun stream bodies need duplex in fetch init typing
+      duplex: 'half',
+    });
+    expect(res.status).toBe(413);
+    expect(await res.json()).toMatchObject({ code: 'VALIDATION' });
+  });
+
+  it('rejects an oversized chunked deck body', async () => {
+    const huge = JSON.stringify({ name: 'Big', pad: 'p'.repeat(3 * 1024 * 1024) });
+    const res = await app.request('/api/decks', {
+      method: 'POST',
+      headers: { ...HOST, cookie: COOKIE, 'content-type': 'application/json' },
+      body: chunked(huge),
+      // @ts-expect-error Bun stream bodies need duplex in fetch init typing
+      duplex: 'half',
+    });
+    expect(res.status).toBe(413);
+  });
+
+  it('still accepts a legitimate ~1 MiB login body', async () => {
+    const body = JSON.stringify({
+      username: 'tester', passphrase: 'test passphrase long', pad: 'p'.repeat(1024 * 1024),
+    });
+    const res = await app.request('/api/auth/login', {
+      method: 'POST',
+      headers: { ...HOST, 'content-type': 'application/json' },
+      body,
+    });
+    expect(res.status).toBe(200);
+  });
+});
+
 describe('decks, cards and quizzes', () => {
   it('creates, lists, updates and deletes a deck', async () => {
     const created = await call('/api/decks', { method: 'POST', body: { name: 'Alpha', description: 'A' } });

@@ -58,6 +58,17 @@ export function revokeAgentToken(userId: number, tokenId: string): void {
   if (!r.changes) throw new AppError('NOT_FOUND', 'Token not found');
 }
 
+/** KDF-free recheck used immediately before a tool runs. */
+export function revalidateAgentToken(tokenId: string, userId: number): boolean {
+  try {
+    const d = db();
+    const row = store.getOn<AgentTokenRow>(d, 'SELECT * FROM agent_tokens WHERE token_id=?', [tokenId]);
+    if (!row || row.user_id !== userId || row.revoked_at) return false;
+    const user = store.getOn<UserRow>(d, 'SELECT * FROM users WHERE id=?', [userId]);
+    return !!user && !user.disabled_at;
+  } catch { return false; }
+}
+
 export interface CredentialUnlock {
   userId: number; username: string; mode: 'read' | 'write'; tokenId: string; label: string; keys: OAuthKeys;
 }

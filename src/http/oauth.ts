@@ -8,6 +8,7 @@ import { AppError } from '../boxes/errors.js';
 import { config, oauthIssuerFor, oauthResourceFor } from './config.js';
 import * as session from './session.js';
 import { requestIp, parseId, pruneBuckets } from './request.js';
+import { readTextCapped } from './body.js';
 
 class OAuthHttpError extends Error {
   constructor(
@@ -29,23 +30,7 @@ function httpError(c: Context, e: OAuthHttpError): Response {
 }
 
 async function readCapped(c: Context, max: number): Promise<string | null> {
-  const len = Number(c.req.header('content-length') ?? 0);
-  if (Number.isFinite(len) && len > max) return null;
-  const body = c.req.raw.body;
-  if (!body) return '';
-  const reader = body.getReader();
-  const chunks: Uint8Array[] = [];
-  let total = 0;
-  for (; ;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    if (value) {
-      total += value.length;
-      if (total > max) { await reader.cancel().catch(() => undefined); return null; }
-      chunks.push(value);
-    }
-  }
-  return new TextDecoder().decode(Buffer.concat(chunks.map((ch) => Buffer.from(ch))));
+  return readTextCapped(c.req.raw, max);
 }
 
 function requireForm(c: Context): void {

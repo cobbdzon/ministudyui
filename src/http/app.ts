@@ -5,7 +5,7 @@ import { getCookie, setCookie, deleteCookie } from 'hono/cookie';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { AppError, asAppError, type ErrorCode } from '../boxes/errors.js';
+import { AppError, type ErrorCode } from '../boxes/errors.js';
 import * as library from '../boxes/library/index.js';
 import * as study from '../boxes/study/index.js';
 import * as attempts from '../boxes/attempts/index.js';
@@ -24,7 +24,9 @@ import { config, oauthIssuerFor } from './config.js';
 import { handleMcp } from './mcp.js';
 import * as oauthHttp from './oauth.js';
 import * as session from './session.js';
+import * as vault from '../boxes/vault/index.js';
 import { requestIp, parseId, pruneBuckets } from './request.js';
+import { readBytesCapped, MAX_REQUEST_BODY_BYTES } from './body.js';
 import type { AttemptRow, AnswerRow, DeckRef } from '../../shared/types.js';
 import * as S from '../../shared/schemas.js';
 
@@ -78,6 +80,26 @@ const PUBLIC_AUTH = new Set([
   '/api/auth/status', '/api/auth/setup', '/api/auth/login',
   '/api/auth/logout', '/api/auth/recover', '/api/auth/register',
 ]);
+
+// 1b — Byte-counted body cap on every /api route, registered before the
+// session gate so public auth routes are covered too. The cap is decided on
+// streamed bytes, never on the Content-Length header alone.
+app.use('/api/*', async (c, next) => {
+  const method = c.req.method;
+  if (method === 'GET' || method === 'HEAD' || method === 'OPTIONS') return next();
+  const declared = Number(c.req.header('content-length') ?? 0);
+  if (Number.isFinite(declared) && declared > MAX_REQUEST_BODY_BYTES) {
+    return c.json({ code: 'VALIDATION', message: 'request body too large' }, 413);
+  }
+  const bytes = await readBytesCapped(c.req.raw, MAX_REQUEST_BODY_BYTES);
+  if (bytes === null) {
+    return c.json({ code: 'VALIDATION', message: 'request body too large' }, 413);
+  }
+  if (bytes.length > 0) {
+    c.req.raw = new Request(c.req.raw, { body: bytes });
+  }
+  return next();
+});
 const rateBuckets = new Map<string, { count: number; reset: number }>();
 const RATE_MAX = 600;
 const RATE_WINDOW = 60_000;
@@ -113,16 +135,32 @@ app.use('/api/*', async (c, next) => {
   if (path.startsWith('/api/admin/') && !user.is_admin) {
     return c.json({ code: 'FORBIDDEN', message: 'admin only' }, 403);
   }
-  return scope.run({ userId: s.userId, db: s.db, keys: s.keys }, async () => { await next(); });
+  // Copy the keys into the request scope: destroying the session mid-request
+  // (logout/rotation in another request) zeroes the session's own buffers
+  // and must not corrupt this request's writes.
+  const keysCopy = { enc: Uint8Array.from(s.keys.enc), idx: Uint8Array.from(s.keys.idx) };
+  try {
+    return await scope.run({ userId: s.userId, db: s.db, keys: keysCopy }, async () => { await next(); });
+  } finally {
+    vault.zero(keysCopy.enc);
+    vault.zero(keysCopy.idx);
+  }
 });
 
 app.onError((err, c) => {
   if (err instanceof HTTPException) {
-    return c.json({ code: 'VALIDATION', message: err.message }, 400);
+    return c.json({ code: 'VALIDATION', message: 'validation failed' }, 400);
   }
-  const e = asAppError(err);
-  if (!(err instanceof AppError)) console.error('[error]', e.code);
-  return c.json({ code: e.code, message: e.message, field: e.field, hint: e.hint }, STATUS[e.code]);
+  if (err instanceof AppError) {
+    return c.json({ code: err.code, message: err.message, field: err.field, hint: err.hint }, STATUS[err.code]);
+  }
+  // Never echo internal error text (SQL driver messages and friends) to clients.
+  const detail = err instanceof Error ? err.message : String(err);
+  console.error('[error]', detail.replace(/(authorization|cookie)\s*[:=][^\s]*/gi, '$1=[redacted]'));
+  if (/UNIQUE constraint/i.test(detail)) {
+    return c.json({ code: 'VALIDATION', message: 'that value is already taken', field: 'username' }, 400);
+  }
+  return c.json({ code: 'INTERNAL', message: 'Internal error' }, STATUS.INTERNAL);
 });
 
 app.notFound((c) => {
@@ -154,15 +192,17 @@ const routes = app
   .get('/api/auth/status', (c) => {
     const s = session.fromRequest(c);
     const oauthReady = config.oauthEnabled && !!oauthIssuerFor(c.req.header('host') ?? '');
+    const initialized = auth.isInitialized();
     return c.json({
-      status: !auth.hasUsers() ? 'setup' : s ? 'unlocked' : 'locked',
+      status: s ? 'unlocked' : !initialized ? 'setup' : 'locked',
+      empty: initialized && !auth.hasUsers(),
       user: s ? { username: s.username, is_admin: s.isAdmin } : null,
       oauth_enabled: oauthReady,
       oauth_dcr_enabled: oauthReady && config.oauthDcrEnabled,
     });
   })
   .post('/api/auth/setup', v('json', S.SetupSchema), async (c) => {
-    if (auth.hasUsers()) throw new AppError('CONFLICT', 'Setup already completed');
+    if (auth.isInitialized()) throw new AppError('CONFLICT', 'Setup already completed');
     const b = c.req.valid('json');
     const created = await auth.createUser({ username: b.username, passphrase: b.passphrase, admin: true });
     const unlocked = await auth.login(b.username, b.passphrase, requestIp(c));

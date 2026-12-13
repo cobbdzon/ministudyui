@@ -411,6 +411,58 @@ describe('account lifecycle over HTTP', () => {
   }, 30000);
 });
 
+describe('setup stays closed after the last user is deleted', () => {
+  it('returns 409 for setup and locked/empty status with zero users', async () => {
+    await withFreshAuth(async () => {
+      const first = await call('/api/auth/setup', {
+        method: 'POST',
+        body: { username: 'onlyuser', passphrase: `only user passphrase ${rand()}` },
+        cookie: null,
+      });
+      expect(first.res.status).toBe(200);
+      const [only] = auth.listUsers();
+      auth.deleteUser(only!.id);
+      expect(auth.hasUsers()).toBe(false);
+      expect(auth.isInitialized()).toBe(true);
+      const status = await call('/api/auth/status', { cookie: null });
+      expect(status.json.status).toBe('locked');
+      expect(status.json.empty).toBe(true);
+      const again = await call('/api/auth/setup', {
+        method: 'POST',
+        body: { username: 'secondtry', passphrase: `second passphrase ${rand()}` },
+        cookie: null,
+      });
+      expect(again.res.status).toBe(409);
+    });
+  }, 30000);
+
+  it('rejects a trickled admin body after the caller is disabled mid-flight', async () => {
+    const enc = new TextEncoder();
+    let controller: ReadableStreamDefaultController<Uint8Array> | undefined;
+    const stream = new ReadableStream<Uint8Array>({
+      start(c) { controller = c; c.enqueue(enc.encode('{"disabled":')); },
+    });
+    const pending = app.request('/api/admin/users/1', {
+      method: 'PATCH',
+      headers: { ...HOST, cookie: COOKIE, 'content-type': 'application/json' },
+      body: stream,
+      // @ts-expect-error Bun stream bodies need duplex in fetch init typing
+      duplex: 'half',
+    });
+    await sleep(30);
+    auth.disableUser(1);
+    try {
+      controller!.enqueue(enc.encode('false}'));
+      controller!.close();
+      const res = await pending;
+      expect(res.status).toBe(401);
+      expect(auth.getUserById(1)?.disabled_at).not.toBeNull();
+    } finally {
+      auth.enableUser(1);
+    }
+  });
+});
+
 describe('authorization gates', () => {
   it('denies a non-admin session on /api/admin/*', async () => {
     const { user } = await makeUser(`nonadmin${rand()}`);
@@ -422,6 +474,19 @@ describe('authorization gates', () => {
       expect(r.res.status, path).toBe(403);
       expect(r.json.code === 'FORBIDDEN').toBe(true);
     }
+  });
+
+  it('a pre-disable cookie does not revive when the account is re-enabled', async () => {
+    const { user } = await makeUser(`revive${rand()}`);
+    const sessId = session.create({
+      userId: user.id, username: user.username, isAdmin: false, epoch: auth.passphraseEpoch(user.id)!, keys: scope.devKeys(), db,
+    });
+    expect((await call('/api/decks', { cookie: `ms_session=${sessId}` })).res.status).toBe(200);
+    auth.disableUser(user.id);
+    auth.enableUser(user.id);
+    const after = await call('/api/decks', { cookie: `ms_session=${sessId}` });
+    expect(after.res.status).toBe(401);
+    expect(session.get(sessId, 720) === null).toBe(true);
   });
 
   it('rejects a disabled user on the next protected request', async () => {

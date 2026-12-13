@@ -44,6 +44,10 @@
       "submit": "Create account",
       "toLogin": "Already set up? Sign in"
     },
+    "empty": {
+      "title": "No accounts yet",
+      "intro": "This server was set up before, but every account has been removed. Create an account with bun run user create on the server, then sign in here."
+    },
     "login": {
       "title": "Welcome back",
       "intro": "Sign in to unlock your decks and study data.",

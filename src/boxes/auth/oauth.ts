@@ -549,6 +549,20 @@ export function unlockWithOAuthAccessToken(token: string, expectedResource: stri
   }
 }
 
+/** KDF-free recheck used immediately before a tool runs. */
+export function revalidateOAuthAccess(tokenId: string, grantId: number, userId: number): boolean {
+  try {
+    const d = db();
+    const row = store.getOn<OAuthAccessRow>(d, 'SELECT * FROM oauth_access_tokens WHERE token_id=?', [tokenId]);
+    if (!row || row.grant_id !== grantId || row.revoked_at) return false;
+    if (new Date(row.expires_at).getTime() <= Date.now()) return false;
+    const grant = store.getOn<OAuthGrantRow>(d, 'SELECT * FROM oauth_grants WHERE id=?', [grantId]);
+    if (!grant || grant.user_id !== userId || grant.revoked_at) return false;
+    const user = store.getOn<UserRow>(d, 'SELECT * FROM users WHERE id=?', [userId]);
+    return !!user && !user.disabled_at;
+  } catch { return false; }
+}
+
 export function revokeOAuthToken(input: { token: string; clientId?: string }): void {
   const d = db();
   const now = new Date().toISOString();

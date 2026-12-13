@@ -326,6 +326,51 @@ describe('MCP over HTTP — activity log', () => {
   });
 });
 
+describe('MCP over HTTP — body cap and batched logging', () => {
+  test('an oversized tools/call is a JSON-RPC 413 with no activity row', async () => {
+    const before = auth.listAgentActivity(adminId, 200).length;
+    const huge = JSON.stringify({
+      jsonrpc: '2.0', id: 99, method: 'tools/call',
+      params: { name: 'deck_list', arguments: { pad: 'p'.repeat(3 * 1024 * 1024) } },
+    });
+    const res = await app.request('/mcp', {
+      method: 'POST',
+      headers: {
+        host: HOST, 'content-type': 'application/json',
+        accept: 'application/json, text/event-stream',
+        authorization: `Bearer ${writeToken}`,
+      },
+      body: huge,
+    });
+    expect(res.status).toBe(413);
+    const body = await res.json() as { error: { code: number } };
+    expect(body.error.code).toBe(-32600);
+    expect(auth.listAgentActivity(adminId, 200).length).toBe(before);
+    const ok = await rawRpc(INIT, { token: writeToken });
+    expect(ok.status).toBe(200);
+  });
+
+  test('a batched request logs one activity row per tools/call', async () => {
+    const before = auth.listAgentActivity(adminId, 200).filter((r) => r.tool === 'deck_list').length;
+    const batch = [
+      { jsonrpc: '2.0', id: 201, method: 'tools/call', params: { name: 'deck_list', arguments: {} } },
+      { jsonrpc: '2.0', id: 202, method: 'tools/call', params: { name: 'deck_list', arguments: {} } },
+    ];
+    const res = await app.request('/mcp', {
+      method: 'POST',
+      headers: {
+        host: HOST, 'content-type': 'application/json',
+        accept: 'application/json, text/event-stream', 'mcp-protocol-version': '2025-06-18',
+        authorization: `Bearer ${writeToken}`,
+      },
+      body: JSON.stringify(batch),
+    });
+    expect(res.status).toBe(200);
+    const after = auth.listAgentActivity(adminId, 200).filter((r) => r.tool === 'deck_list').length;
+    expect(after).toBe(before + 2);
+  });
+});
+
 describe('MCP over HTTP — scope and isolation', () => {
   test('MCP writes use the caller scope and are visible to that web session', async () => {
     const client = await connect(writeToken);

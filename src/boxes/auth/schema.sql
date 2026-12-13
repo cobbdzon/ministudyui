@@ -6,6 +6,7 @@ CREATE TABLE users (
   is_admin      INTEGER NOT NULL DEFAULT 0 CHECK (is_admin IN (0,1)),
   recovery_id   TEXT NOT NULL UNIQUE,
   disabled_at   TEXT,
+  session_epoch INTEGER NOT NULL DEFAULT 0,
   created_at    TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
 );
 CREATE TABLE key_wraps (
@@ -132,3 +133,7 @@ CREATE TABLE agent_activity (
   duration_ms     INTEGER NOT NULL DEFAULT 0 CHECK (duration_ms >= 0)
 );
 CREATE INDEX idx_agent_activity_user ON agent_activity(user_id, id DESC);
+CREATE TABLE meta (
+  key   TEXT PRIMARY KEY,
+  value TEXT
+);

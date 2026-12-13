@@ -14,6 +14,9 @@ Bun.serve({
   port: config.port,
   hostname: config.bindHost,
   idleTimeout: 255,
+  // Socket-level backstop slightly above the application cap, so clients
+  // normally see the app's JSON 413 shape.
+  maxRequestBodySize: 4 * 1024 * 1024,
 });
 if (process.env.PUBLIC_ORIGIN && !config.oauthEnabled) {
   console.warn('oauth disabled: PUBLIC_ORIGIN must be a valid https origin');

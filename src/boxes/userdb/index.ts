@@ -2,7 +2,7 @@
 // sessions, opened lazily, migrated on open, and evicted LRU with a lease count
 // so a handle is never closed while a transaction or request is using it.
 import { Database } from 'bun:sqlite';
-import { mkdirSync } from 'node:fs';
+import { existsSync, mkdirSync, renameSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { userDbPath } from '../paths.js';
 import * as store from '../store/index.js';
@@ -12,15 +12,30 @@ interface Entry {
   db: Database;
   leases: number;
   lastUsed: number;
+  retired?: boolean;
 }
 
 const entries = new Map<number, Entry>();
+// Retired handles kept only so in-flight leases can finish on them. They are
+// never served by open() again: a retired id gets a fresh Database at its
+// path (the old file was unlinked underneath the handle).
+const retiredEntries = new Map<number, Entry>();
 const cap = (): number => Math.max(1, Number(process.env.MAX_OPEN_USER_DBS || 32));
 
 function closeEntry(userId: number, entry: Entry): void {
   if (entry.leases > 0) return;
   entry.db.close();
   entries.delete(userId);
+}
+
+function retireEntry(userId: number, entry: Entry): void {
+  entries.delete(userId);
+  entry.retired = true;
+  if (entry.leases <= 0) {
+    entry.db.close();
+  } else {
+    retiredEntries.set(userId, entry);
+  }
 }
 
 function evictOne(): void {
@@ -62,17 +77,50 @@ export function open(userId: number): Database {
 }
 
 export function release(userId: number): void {
+  // Drain a retired handle first: its leases are the oldest outstanding.
+  const retired = retiredEntries.get(userId);
+  if (retired) {
+    retired.leases = Math.max(0, retired.leases - 1);
+    if (retired.leases === 0) {
+      retiredEntries.delete(userId);
+      retired.db.close();
+    }
+    return;
+  }
   const e = entries.get(userId);
   if (e) { e.leases = Math.max(0, e.leases - 1); e.lastUsed = Date.now(); }
 }
 
 export function close(userId: number): void {
   const e = entries.get(userId);
-  if (e) closeEntry(userId, e);
+  if (e) retireEntry(userId, e);
 }
 
 export function closeAll(): void {
-  for (const [id, e] of [...entries]) closeEntry(id, e);
+  for (const [id, e] of [...entries]) retireEntry(id, e);
+  for (const [id, e] of [...retiredEntries]) {
+    retiredEntries.delete(id);
+    e.db.close();
+  }
+}
+
+/**
+ * Account ids are MAX(id)+1, so a deleted account's id can be reused. If a
+ * stray database (a restored or leftover file) sits at the new account's
+ * path, move it aside instead of opening another user's data as the new
+ * account's.
+ */
+export function quarantine(userId: number): string | null {
+  const file = userDbPath(userId);
+  if (!existsSync(file) && !existsSync(`${file}-wal`) && !existsSync(`${file}-shm`)) return null;
+  const stamp = `${Date.now()}-${Math.floor(Math.random() * 1e9)}`;
+  for (const suffix of ['', '-wal', '-shm']) {
+    const from = file + suffix;
+    if (existsSync(from)) renameSync(from, `${file}.orphan-${stamp}${suffix}`);
+  }
+  const aside = `${file}.orphan-${stamp}`;
+  console.warn(`quarantined stray user database at ${aside}`);
+  return aside;
 }
 
 export function openCount(): number {

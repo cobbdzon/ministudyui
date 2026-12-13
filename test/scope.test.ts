@@ -120,6 +120,18 @@ describe('paths + userdb registry', () => {
     userdb.release(1); userdb.release(2);
   });
 
+  test('a retired handle is never served again; leases drain it', () => {
+    const first = userdb.open(9);
+    userdb.close(9); // retire while leased
+    const second = userdb.open(9);
+    expect(second).not.toBe(first);
+    expect((second.prepare('PRAGMA user_version').get() as { user_version: number }).user_version).toBe(6);
+    userdb.release(9); // drains the retired handle first
+    expect(() => first.prepare('SELECT 1').get()).toThrow();
+    expect(() => second.prepare('SELECT 1').get()).not.toThrow();
+    userdb.release(9);
+  });
+
   test('LRU evicts only unlocked handles; leases prevent eviction', () => {
     process.env.MAX_OPEN_USER_DBS = '2';
     const first = userdb.open(1);

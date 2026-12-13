@@ -11,6 +11,7 @@ import { registerTools } from '../mcp/tools.js';
 import { OAUTH_SCOPES } from '../boxes/auth/oauth.js';
 import { config, oauthIssuerFor, oauthResourceFor } from './config.js';
 import { requestIp, pruneBuckets } from './request.js';
+import { readBytesCapped, MAX_REQUEST_BODY_BYTES } from './body.js';
 
 const TOKEN_RE = /^Bearer (msk|mso)_([0-9a-f]{16})\.([A-Za-z0-9_-]{43})$/;
 const failed = new Map<string, { count: number; until: number }>();
@@ -30,34 +31,53 @@ function throttleReset(ip: string): void { failed.delete(ip); }
 
 export function resetMcpThrottles(): void { failed.clear(); }
 
-async function mcpToolCall(req: Request): Promise<string | null> {
+export function parseToolCalls(text: string): Array<{ id: string | number | null; name: string }> {
   try {
-    const len = Number(req.headers.get('content-length') ?? 0);
-    if (len > 2 * 1024 * 1024) return null;
-    const text = await req.clone().text();
-    if (text.length > 2 * 1024 * 1024) return null;
-    const body = JSON.parse(text) as { method?: unknown; params?: { name?: unknown } };
-    if (!body || body.method !== 'tools/call') return null;
-    const name = body.params?.name;
-    return typeof name === 'string' && name ? name : null;
+    const parsed = JSON.parse(text) as unknown;
+    const entries = Array.isArray(parsed) ? parsed : [parsed];
+    if (Array.isArray(parsed) && parsed.length > 100) return [];
+    const out: Array<{ id: string | number | null; name: string }> = [];
+    for (const entry of entries) {
+      const body = entry as { id?: unknown; method?: unknown; params?: { name?: unknown } } | null;
+      if (!body || body.method !== 'tools/call') continue;
+      const name = body.params?.name;
+      if (typeof name !== 'string' || !name) continue;
+      const id = typeof body.id === 'string' || typeof body.id === 'number' ? body.id : null;
+      out.push({ id, name });
+      if (out.length >= 100) break;
+    }
+    return out;
   } catch {
-    return null;
+    return [];
   }
 }
 
-async function responseSucceeded(response: Response): Promise<boolean> {
+type RpcOutcome = boolean | Map<string, boolean>;
+
+async function responseOutcomes(response: Response): Promise<RpcOutcome> {
   if (!response.ok) return false;
   try {
-    const body = await response.clone().json() as {
-      error?: unknown;
-      result?: { isError?: unknown };
+    const body = await response.clone().json() as unknown;
+    const one = (entry: unknown): boolean => {
+      const b = entry as { error?: unknown; result?: { isError?: unknown } } | null;
+      if (!b || b.error) return false;
+      return b.result?.isError !== true;
     };
-    if (body.error) return false;
-    return body.result?.isError !== true;
+    if (Array.isArray(body)) {
+      const map = new Map<string, boolean>();
+      for (const entry of body) {
+        const b = entry as { id?: unknown } | null;
+        const key = b && (typeof b.id === 'string' || typeof b.id === 'number') ? String(b.id) : '';
+        map.set(key, one(entry));
+      }
+      return map;
+    }
+    return one(body);
   } catch {
     return true;
   }
 }
+
 
 function unauthorized(c: Context): Response {
   const issuer = oauthIssuerFor(c.req.header('host') ?? '');
@@ -88,6 +108,21 @@ export async function handleMcp(c: Context): Promise<Response> {
   const issuer = oauthIssuerFor(c.req.header('host') ?? '');
   const isOAuth = match[1] === 'mso';
   if (isOAuth && (!config.oauthEnabled || !issuer)) { throttleFail(ip); return unauthorized(c); }
+
+  // 1) Read the whole body first (capped on streamed bytes). Unlocking only
+  //    after the last attacker-controlled await means a revocation or disable
+  //    during the body window is observed by the unlock itself.
+  const started = Date.now();
+  const bytes = await readBytesCapped(c.req.raw, MAX_REQUEST_BODY_BYTES);
+  if (bytes === null) {
+    return c.json(
+      { jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Request body too large' } },
+      413,
+    );
+  }
+  const toolCalls = parseToolCalls(new TextDecoder().decode(bytes));
+
+  // 2) Unlock credentials now that the body is fully in memory.
   let unlocked: auth.CredentialUnlock;
   let oauthUnlock: auth.OAuthUnlock | null = null;
   try {
@@ -104,13 +139,28 @@ export async function handleMcp(c: Context): Promise<Response> {
   }
   throttleReset(ip);
 
-  const started = Date.now();
-  const callTool = await mcpToolCall(c.req.raw);
   const actor = oauthUnlock
     ? { kind: 'oauth' as const, id: String(oauthUnlock.grantId), label: oauthUnlock.clientName }
     : { kind: 'token' as const, id: unlocked.tokenId, label: unlocked.label };
 
-  const db = userdb.open(unlocked.userId);
+  // 3) Belt to the braces: recheck cheap credential state immediately before
+  //    executing, closing the narrow await between unlock and execute
+  //    (server.connect below).
+  const stillValid = oauthUnlock
+    ? auth.revalidateOAuthAccess(oauthUnlock.tokenId, oauthUnlock.grantId, oauthUnlock.userId)
+    : auth.revalidateAgentToken(unlocked.tokenId, unlocked.userId);
+  if (!stillValid) {
+    vault.zero(unlocked.keys.enc);
+    vault.zero(unlocked.keys.idx);
+    return unauthorized(c);
+  }
+
+  const execRequest = new Request(c.req.raw.url, {
+    method: c.req.method,
+    headers: c.req.raw.headers,
+    body: bytes.length ? bytes : undefined,
+  });
+
   const server = new McpServer(
     { name: 'ministudyui', version: '0.1.0' },
     // Advisory from GHSA-46jr-4wx8-v453: the patched SDK still needs this set.
@@ -125,33 +175,44 @@ export async function handleMcp(c: Context): Promise<Response> {
   try {
     registerTools(server, { readOnly: unlocked.mode === 'read', username: unlocked.username });
     await server.connect(transport);
-    response = await scope.run(
-      { userId: unlocked.userId, db, keys: unlocked.keys },
-      () => transport.handleRequest(c.req.raw),
-    );
+    const db = userdb.open(unlocked.userId);
+    try {
+      response = await scope.run(
+        { userId: unlocked.userId, db, keys: unlocked.keys },
+        () => transport.handleRequest(execRequest),
+      );
+    } finally {
+      userdb.release(unlocked.userId);
+    }
   } finally {
     await transport.close().catch(() => undefined);
     await server.close().catch(() => undefined);
-    userdb.release(unlocked.userId);
     // Unwrapped agent keys exist only for this request.
     vault.zero(unlocked.keys.enc);
     vault.zero(unlocked.keys.idx);
   }
 
-  if (callTool) {
+  if (toolCalls.length) {
     try {
-      auth.logAgentActivity({
-        userId: unlocked.userId,
-        credentialKind: actor.kind,
-        credentialId: actor.id,
-        label: actor.label,
-        tool: callTool,
-        ok: await responseSucceeded(response),
-        durationMs: Date.now() - started,
-      });
+      const outcomes = await responseOutcomes(response!);
+      const durationMs = Date.now() - started;
+      for (const call of toolCalls) {
+        const ok = outcomes instanceof Map
+          ? (call.id === null ? false : (outcomes.get(String(call.id)) ?? false))
+          : outcomes;
+        auth.logAgentActivity({
+          userId: unlocked.userId,
+          credentialKind: actor.kind,
+          credentialId: actor.id,
+          label: actor.label,
+          tool: call.name,
+          ok,
+          durationMs,
+        });
+      }
     } catch {
       // Activity logging is best effort; never fail the tool call for it.
     }
   }
-  return response;
+  return response!;
 }

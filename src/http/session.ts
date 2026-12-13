@@ -7,6 +7,7 @@ import type { UserKeys } from '../boxes/scope/index.js';
 import * as vault from '../boxes/vault/index.js';
 import * as userdb from '../boxes/userdb/index.js';
 import * as auth from '../boxes/auth/index.js';
+import { AppError } from '../boxes/errors.js';
 import { config } from './config.js';
 
 export interface Session {
@@ -15,6 +16,7 @@ export interface Session {
   username: string;
   isAdmin: boolean;
   epoch: string;
+  sessionEpoch: number;
   keys: UserKeys;
   db: Database;
   lastUsed: number;
@@ -26,9 +28,14 @@ const sessions = new Map<string, Session>();
 
 export function create(info: {
   userId: number; username: string; isAdmin: boolean; epoch: string; keys: UserKeys; db: Database;
+  sessionEpoch?: number;
 }): string {
+  let sessionEpoch = info.sessionEpoch;
+  if (sessionEpoch === undefined) {
+    try { sessionEpoch = auth.getUserById(info.userId)?.session_epoch ?? 0; } catch { sessionEpoch = 0; }
+  }
   const id = Buffer.from(vault.randomBytes(32)).toString('hex');
-  sessions.set(id, { id, ...info, lastUsed: Date.now() });
+  sessions.set(id, { id, ...info, sessionEpoch, lastUsed: Date.now() });
   return id;
 }
 
@@ -61,7 +68,28 @@ export function fromId(id: string | undefined): Session | null {
   if (!s) return null;
   // A session holds keys derived from the DEK, which survives passphrase
   // rotation, so the wrap it was opened under is what must be rechecked.
-  if (s.epoch !== auth.passphraseEpoch(s.userId)) { destroy(s.id); return null; }
+  const user = auth.getUserById(s.userId);
+  if (!user || user.disabled_at || s.epoch !== auth.passphraseEpoch(s.userId) ||
+    s.sessionEpoch !== user.session_epoch) {
+    destroy(s.id);
+    return null;
+  }
+  return s;
+}
+
+/**
+ * Re-answer "is this request still signed in?" after an await (typically the
+ * request-body parse). The session gate runs before the body is read; this
+ * closes the window in which logout, rotation, disable or deletion lands
+ * while a body is still trickling in.
+ */
+export function requireLive(c: Context, opts: { admin?: boolean } = {}): Session {
+  const s = fromRequest(c);
+  if (!s) throw new AppError('UNAUTHENTICATED', 'Authentication required');
+  if (opts.admin) {
+    const user = auth.getUserById(s.userId);
+    if (!user?.is_admin) throw new AppError('FORBIDDEN', 'admin only');
+  }
   return s;
 }
 

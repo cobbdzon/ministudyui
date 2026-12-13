@@ -70,6 +70,7 @@ export function errorMessage(err: unknown, fallback = 'Something went wrong'): s
 export interface AuthUser { username: string; is_admin: boolean }
 export interface AuthStatus {
   status: 'setup' | 'locked' | 'unlocked';
+  empty?: boolean;
   user: AuthUser | null;
   oauth_enabled?: boolean;
   oauth_dcr_enabled?: boolean;

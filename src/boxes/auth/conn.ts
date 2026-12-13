@@ -29,17 +29,31 @@ export function migrate(): void {
   const d = db();
   let version = (d.prepare('PRAGMA user_version').get() as { user_version: number }).user_version;
   if (version < 1) {
+    // schema.sql is the current (v4) base.
     d.exec(readFileSync(join(__dir, 'schema.sql'), 'utf8'));
-    version = 2;
-    d.exec('PRAGMA user_version = 2');
+    d.exec('PRAGMA user_version = 4');
+    version = 4;
   }
   if (version < 2) {
     d.exec(readFileSync(join(__dir, 'migrate-v2.sql'), 'utf8'));
     d.exec('PRAGMA user_version = 2');
+    version = 2;
   }
   if (version < 3) {
     d.exec(readFileSync(join(__dir, 'migrate-v3.sql'), 'utf8'));
     d.exec('PRAGMA user_version = 3');
+    version = 3;
+  }
+  if (version < 4) {
+    d.exec(readFileSync(join(__dir, 'migrate-v4.sql'), 'utf8'));
+    // An upgraded install that already has users was initialized by its first
+    // account; deleting every user later must not reopen setup.
+    const n = (d.prepare('SELECT COUNT(*) AS n FROM users').get() as { n: number }).n;
+    if (n > 0) {
+      d.prepare("INSERT OR IGNORE INTO meta(key, value) VALUES ('initialized', strftime('%Y-%m-%dT%H:%M:%fZ','now'))").run();
+    }
+    d.exec('PRAGMA user_version = 4');
+    version = 4;
   }
 }
 
