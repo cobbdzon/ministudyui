@@ -100,7 +100,7 @@ app.use('/api/*', async (c, next) => {
   }
   const s = currentSession(c);
   if (!s) return c.json({ code: 'UNAUTHENTICATED', message: 'Authentication required' }, 401);
-  const user = auth.listUsers().find((u) => u.id === s.userId);
+  const user = auth.getUserById(s.userId);
   if (!user || user.disabled_at) {
     session.destroy(s.id);
     return c.json({ code: 'UNAUTHENTICATED', message: 'Authentication required' }, 401);
@@ -313,7 +313,7 @@ const routes = app
     // logout, TTL expiry, disable or deletion ends the feed too.
     const revoke = setInterval(() => {
       const s = session.get(sid, config.sessionTtlMinutes);
-      const user = s ? auth.listUsers().find((u) => u.id === s.userId) : null;
+      const user = s ? auth.getUserById(s.userId) : null;
       const fresh = s ? auth.passphraseEpoch(s.userId) : null;
       if (!s || !user || user.disabled_at || s.epoch !== fresh) {
         closed = true; clearInterval(beat); clearInterval(revoke); unsub();

@@ -346,6 +346,13 @@ export function listUsers(): Array<Omit<UserRow, 'recovery_id'>> {
   return rows.map(({ recovery_id: _ignored, ...rest }) => rest);
 }
 
+export function getUserById(userId: number): Omit<UserRow, 'recovery_id'> | null {
+  const row = store.getOn<UserRow>(db(), 'SELECT * FROM users WHERE id=?', [userId]);
+  if (!row) return null;
+  const { recovery_id: _ignored, ...rest } = row;
+  return rest;
+}
+
 // Rotating the passphrase must end every delegated credential, not just the old
 // passphrase: agent tokens, OAuth grants (a refresh token only survives while
 // its grant does) and unexchanged authorization codes.
